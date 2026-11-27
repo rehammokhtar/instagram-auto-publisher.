@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,8 @@ AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav"}
 MAX_IMAGE_SIDE = 2160
 FEED_SIZE = (1080, 1350)  # 4:5, Instagram's tallest feed format (taller photos are rejected)
 AI_DISCLOSURE = "✨ بعض الصور أو الفيديوهات في البوست ده معمولة بالذكاء الاصطناعي."
+MAX_SCENE_SECONDS = 12.0  # a scene can stretch to fit its voiceover, up to this
+AUTO = None               # audio_id=None means "let Claude pick the music"; 0 means "no music"
 QUALITY_THRESHOLD = 7.5   # average score (1-10) a post needs to pass the quality gate
 MAX_REWRITES = 1          # extra generations when a post fails the gate
 
@@ -90,9 +93,16 @@ class Services:
             return self._add_video(original_name, data, ext, origin, description)
         if ext in AUDIO_EXT:
             filename = f"{uuid.uuid4().hex}{ext}"
-            (self.settings.media_dir / filename).write_bytes(data)
+            path = self.settings.media_dir / filename
+            path.write_bytes(data)
+            try:
+                duration = probe_duration(path)
+            except ReelError:
+                duration = None
+            # Claude can't listen to music: the track name (editable, add the mood!) is its description.
             return self.db.insert("media", filename=filename, original_name=original_name, kind="audio",
-                                  description=original_name, tags=[], created_at=now_iso())
+                                  description=description or Path(original_name).stem.replace("_", " "),
+                                  tags=[], duration=duration, created_at=now_iso(), **origin)
         if ext not in IMAGE_EXT:
             raise ServiceError(f"Unsupported file type: {ext or original_name}")
 
@@ -237,8 +247,9 @@ class Services:
     # ------------------------------------------------------------ posts
 
     def create_post(self, brief: str, post_type: str, scheduled_at: str | None = None,
-                    media_ids: list[int] | None = None, audio_id: int | None = None,
-                    tz_offset: int | None = None, allow_create: bool = True) -> int:
+                    media_ids: list[int] | None = None, audio_id: int | None = AUTO,
+                    tz_offset: int | None = None, allow_create: bool = True, voiceover: bool = True) -> int:
+        """audio_id: AUTO (None) = Claude picks the music, 0 = no music, >0 = that track."""
         if post_type not in {"image", "carousel", "reel"}:
             raise ServiceError("Unknown post type")
         library = self.usable_media()
@@ -255,6 +266,8 @@ class Services:
             performance_notes=self.performance_notes(),
             viral_formulas=competitors["data"].get("viral_breakdowns") if competitors else None,
             max_new_images=max_images, max_new_videos=max_videos,
+            music_library=self.audios() if audio_id is AUTO else [],
+            voiceover=voiceover and bool(self.generator),
         )
         # Quality gate: generate, have a strict reviewer score it, rewrite with its fixes if it is weak.
         best = None
@@ -276,7 +289,9 @@ class Services:
             "posts", post_type=post_type, brief=brief, caption=draft.caption, hashtags=draft.hashtags,
             media_ids=draft.media_ids, reel_scenes=[s.model_dump() for s in draft.reel_scenes],
             hook_options=draft.hook_options, quality=quality,
-            audio_id=audio_id, status="draft",
+            audio_id=(draft.music_id or None) if audio_id is AUTO else (audio_id or None),
+            music_reason=draft.music_reason if audio_id is AUTO else None,
+            voiceover_on=int(voiceover and bool(self.generator)), status="draft",
             scheduled_at=normalize_time(scheduled_at, tz_offset) if scheduled_at else None,
             created_at=now_iso(),
         )
@@ -376,14 +391,39 @@ class Services:
         return "Best:\n" + "\n".join(line(p) for p in rows[:3]) + "\nWorst:\n" + "\n".join(
             line(p) for p in rows[-2:])
 
+    def voice_clip(self, text: str) -> Path:
+        """Spoken version of `text` (cached by text + voice, so re-renders don't pay twice)."""
+        g = self.generator
+        tone = self.db.get_setting("tone")
+        language = self.db.get_setting("language") or "Egyptian Arabic"
+        style = f"Say this in natural, warm {language}, {tone}, like talking to a parent".rstrip(", ")
+        key = hashlib.sha1(f"{g.tts_model}|{g.voice}|{style}|{text}".encode()).hexdigest()[:16]
+        path = self.settings.media_dir / f"vo_{key}.wav"
+        if not path.exists():
+            path.write_bytes(g.generate_speech(text, style))
+        return path
+
     def render_reel(self, post_id: int) -> str:
         post = self.db.get("posts", post_id)
-        scenes = []
+        scenes, notes = [], []
+        voice_on = bool(post.get("voiceover_on")) and self.generator is not None
         for s in post["reel_scenes"]:
             media = self.db.get("media", s["media_id"])
-            if media:
-                scenes.append(Scene(self.settings.media_dir / media["filename"], s["text"], float(s["seconds"]),
-                                    float(s.get("start") or 0)))
+            if not media:
+                continue
+            scene = Scene(self.settings.media_dir / media["filename"], s["text"], float(s["seconds"]),
+                          float(s.get("start") or 0))
+            line = (s.get("voiceover") or "").strip()
+            if voice_on and line:
+                try:
+                    scene.voice = self.voice_clip(line)
+                    # Give the line room to finish: stretch the scene to the speech length (+ a breath).
+                    needed = probe_duration(scene.voice) + 0.45
+                    scene.seconds = min(max(scene.seconds, needed), MAX_SCENE_SECONDS)
+                except (GenerationError, ReelError) as e:
+                    log.warning("Voiceover failed for post %s: %s", post_id, e)
+                    notes.append(f"voiceover: {e}")
+            scenes.append(scene)
         audio = None
         if post.get("audio_id"):
             a = self.db.get("media", post["audio_id"])
@@ -394,7 +434,7 @@ class Services:
             raise ServiceError(str(e)) from e
         if post.get("video_filename"):
             (self.settings.media_dir / post["video_filename"]).unlink(missing_ok=True)
-        self.db.update("posts", post_id, video_filename=video.name)
+        self.db.update("posts", post_id, video_filename=video.name, render_notes=" | ".join(notes) or None)
         return video.name
 
     def approve(self, post_id: int, scheduled_at: str | None, tz_offset: int | None = None) -> None:

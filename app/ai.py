@@ -49,6 +49,8 @@ class ReelScene(BaseModel):
     start: float = Field(description="Videos: second in the clip where this scene starts (use its best moments). "
                                      "Images: 0")
     text: str = Field(description="Short on-screen text for this scene (max ~8 words, no emojis)")
+    voiceover: str = Field(description="Spoken line for this scene (natural, conversational, ~2.5 words per "
+                                       "second of the scene). Empty string when voiceover is off.")
     seconds: float = Field(description="Scene duration: 1.5-5 s for images, 1.5-8 s for video clips")
 
 
@@ -69,6 +71,8 @@ class PostDraft(BaseModel):
     hashtags: list[str] = Field(description="8-15 relevant hashtags without the # sign")
     media_ids: list[int] = Field(description="Media to use, in order: library ids, or -1, -2... for new_visuals[0], "
                                              "[1]... (image: 1, carousel: 2-10)")
+    music_id: int = Field(description="id of the best-fitting music track from the music library, 0 for none")
+    music_reason: str = Field(description="One short sentence: why this track fits (or why no music)")
     new_visuals: list[NewVisual] = Field(description="Visuals to create because the library has nothing that "
                                                      "fits; empty when the library is enough")
     reel_scenes: list[ReelScene] = Field(description="Only for reels: 3-8 scenes in order; empty otherwise")
@@ -227,6 +231,8 @@ class ContentAI:
         feedback: list[str] | None = None,
         max_new_images: int = 0,
         max_new_videos: int = 0,
+        music_library: list[dict] | None = None,
+        voiceover: bool = False,
     ) -> PostDraft:
         def kind(m: dict) -> str:
             return f"video {m.get('duration') or 0:.1f}s" if m.get("kind") == "video" else "image"
@@ -260,6 +266,18 @@ class ContentAI:
             )
         else:
             extra += "\n\nnew_visuals must be empty: use only library media."
+        if post_type == "reel":
+            if voiceover:
+                extra += ("\n\nVoiceover is ON: write a voiceover line for every scene, in the brand's language and "
+                          "dialect, as if a warm person is talking to the viewer. The first line is the spoken "
+                          "hook. Voiceover complements the on-screen text, it doesn't just repeat it.")
+            else:
+                extra += "\n\nVoiceover is OFF: every voiceover must be an empty string."
+            tracks = "\n".join(f"- id={m['id']}: {m['description']}"
+                                + (f" ({m['duration']:.0f}s)" if m.get("duration") else "")
+                                for m in music_library or [])
+            extra += (f"\n\nMusic library (pick the track whose mood fits the idea best; 0 = no music):\n"
+                      f"{tracks or '(empty: use 0)'}")
         preferred = ""
         if preferred_media_ids:
             preferred = f"\n\nThe user picked these image ids, use them: {preferred_media_ids}"
@@ -290,7 +308,13 @@ class ContentAI:
             ),
             effort="high",
         )
-        return self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
+        draft = self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
+        if draft.music_id not in {m["id"] for m in music_library or []} or post_type != "reel":
+            draft.music_id = 0
+        if not voiceover:
+            for scene in draft.reel_scenes:
+                scene.voiceover = ""
+        return draft
 
     def review_post(self, draft: PostDraft, post_type: str, brand: str) -> QualityReview:
         content = {"type": post_type, "caption": draft.caption, "hashtags": draft.hashtags,

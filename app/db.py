@@ -61,7 +61,8 @@ MIGRATIONS = {
     "media": {"children_visible": "INTEGER DEFAULT 0", "consent": "INTEGER DEFAULT 0",
               "source": "TEXT DEFAULT 'upload'", "source_key": "TEXT", "duration": "REAL", "thumb": "TEXT"},
     "posts": {"quality": "TEXT", "hook_options": "TEXT DEFAULT '[]'", "insights": "TEXT",
-              "insights_at": "TEXT"},
+              "insights_at": "TEXT", "music_reason": "TEXT", "voiceover_on": "INTEGER DEFAULT 0",
+              "render_notes": "TEXT"},
 }
 
 

@@ -39,7 +39,8 @@ def build_services() -> Services:
     db = Database(settings.db_path)
     ig = InstagramClient(settings.ig_user_id, settings.ig_access_token, settings.graph_api_version,
                          dry_run=settings.dry_run)
-    generator = (MediaGenerator(settings.gemini_api_key, settings.gemini_image_model, settings.gemini_video_model)
+    generator = (MediaGenerator(settings.gemini_api_key, settings.gemini_image_model, settings.gemini_video_model,
+                                tts_model=settings.gemini_tts_model, voice=settings.gemini_tts_voice)
                  if settings.gemini_api_key else None)
     return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator)
 
@@ -149,6 +150,11 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
                       tags=[t.strip() for t in tags.split(",") if t.strip()], consent=int(bool(consent)))
         return back("/media", msg="اتحفظ ✓")
 
+    @app.post("/media/{media_id}/describe")
+    def describe_track(media_id: int, description: str = Form(...)):
+        svc.db.update("media", media_id, description=description.strip())
+        return back("/media", msg="اتحفظ ✓")
+
     @app.post("/media/{media_id}/delete")
     def delete_media(media_id: int):
         svc.remove_media(media_id)
@@ -169,13 +175,14 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         scheduled_at: str = Form(""),
         tz_offset: int | None = Form(None),
         media_ids: list[int] = Form([]),
-        audio_id: str = Form(""),
+        audio_id: str = Form("auto"),
         allow_create: str = Form(""),
+        voiceover: str = Form(""),
     ):
+        music = None if audio_id in ("", "auto") else (0 if audio_id == "none" else int(audio_id))
         try:
-            post_id = svc.create_post(brief, post_type, scheduled_at or None, media_ids,
-                                      int(audio_id) if audio_id else None, tz_offset,
-                                      allow_create=bool(allow_create))
+            post_id = svc.create_post(brief, post_type, scheduled_at or None, media_ids, music, tz_offset,
+                                      allow_create=bool(allow_create), voiceover=bool(voiceover))
         except USER_ERRORS as e:
             return back(f"/posts/new?post_type={post_type}&brief={quote(brief)}", err=str(e))
         return back(f"/posts/{post_id}", msg="البوست جاهز للمراجعة")
@@ -186,7 +193,8 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         if not post:
             return back("/", err="البوست مش موجود")
         media = {m["id"]: m for m in svc.visual_media()}
-        return render(request, "post_detail.html", post=post, media=media,
+        return render(request, "post_detail.html", post=post, media=media, audios=svc.audios(),
+                      can_voice=bool(svc.generator),
                       full_caption=svc.full_caption(post), uses_ai_media=svc.uses_generated_media(post))
 
     @app.post("/posts/{post_id}/edit")
@@ -204,9 +212,16 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
             for i, s in enumerate(post["reel_scenes"]):
                 text = str(form.get(f"scene_text_{i}", s["text"]))
                 secs = float(form.get(f"scene_seconds_{i}", s["seconds"]) or s["seconds"])
-                scenes.append({**s, "text": text, "seconds": min(max(secs, 1.0), 10.0)})
-            rerender = scenes != post["reel_scenes"]
-            updates["reel_scenes"] = scenes
+                vo = str(form.get(f"scene_vo_{i}", s.get("voiceover", ""))).strip()
+                scenes.append({**s, "text": text, "seconds": min(max(secs, 1.0), 10.0), "voiceover": vo})
+            music = str(form.get("music_id", post.get("audio_id") or ""))
+            audio_id = int(music) if music.isdigit() and int(music) > 0 else None
+            voice_on = int(bool(form.get("voiceover_on")))
+            rerender = (scenes != post["reel_scenes"] or audio_id != post.get("audio_id")
+                        or voice_on != (post.get("voiceover_on") or 0))
+            updates.update(reel_scenes=scenes, audio_id=audio_id, voiceover_on=voice_on)
+            if audio_id != post.get("audio_id"):
+                updates["music_reason"] = None
         if post["status"] in ("published", "publishing"):
             return back(f"/posts/{post_id}", err="مينفعش تعدلي بوست اتنشر")
         svc.db.update("posts", post_id, **updates)

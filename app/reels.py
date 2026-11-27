@@ -40,6 +40,7 @@ class Scene:
     text: str
     seconds: float
     start: float = 0.0   # where to cut from, for videos
+    voice: Path | None = None  # voiceover clip for this scene (WAV)
 
     @property
     def is_video(self) -> bool:
@@ -163,15 +164,58 @@ def build_reel(scenes: list[Scene], out_dir: Path, audio: Path | None = None) ->
 
         concat_list = tmp / "list.txt"
         concat_list.write_text("".join(f"file '{s}'\n" for s in segments))
-        total = sum(max(s.seconds, 1.0) for s in scenes)
+        durations = [max(int(sc.seconds * FPS), FPS) / FPS for sc in scenes]
+        total = sum(durations)
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list)]
-        if audio:
-            cmd += ["-stream_loop", "-1", "-i", str(audio), "-map", "0:v", "-map", "1:a",
-                    "-c:a", "aac", "-b:a", "128k", "-af", f"afade=t=out:st={max(total - 1, 0)}:d=1"]
-        else:
-            # Instagram prefers an audio track; add silence.
-            cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-map", "0:v", "-map", "1:a",
-                    "-c:a", "aac", "-b:a", "64k"]
-        cmd += ["-c:v", "copy", "-shortest", "-movflags", "+faststart", str(out)]
+        audio_filter, idx = _audio_mix(scenes, durations, total, audio, cmd)
+        cmd += ["-filter_complex", audio_filter, "-map", "0:v", "-map", "[a]",
+                "-c:a", "aac", "-b:a", "160k", "-c:v", "copy", "-t", f"{total:.2f}",
+                "-movflags", "+faststart", str(out)]
         _run(cmd)
     return out
+
+
+def _audio_mix(scenes: list[Scene], durations: list[float], total: float, music: Path | None,
+               cmd: list[str]) -> tuple[str, int]:
+    """Add audio inputs to cmd and return a filter graph ending in [a].
+
+    Each voice line starts with its scene. Music loops under everything, fades out at the end, and ducks
+    automatically (sidechain compression) while someone is speaking.
+    """
+    fmt = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    parts, idx = [], 1
+    voices = []
+    offset = 0.0
+    for scene, dur in zip(scenes, durations):
+        if scene.voice:
+            cmd += ["-i", str(scene.voice)]
+            ms = int((offset + 0.15) * 1000)
+            parts.append(f"[{idx}:a]{fmt},adelay={ms}|{ms}[v{idx}]")
+            voices.append(f"[v{idx}]")
+            idx += 1
+        offset += dur
+    if voices:
+        if len(voices) > 1:
+            parts.append(f"{''.join(voices)}amix=inputs={len(voices)}:normalize=0:duration=longest[vo]")
+        else:
+            parts.append(f"{voices[0]}anull[vo]")
+    if music:
+        cmd += ["-stream_loop", "-1", "-i", str(music)]
+        fade = f"afade=t=out:st={max(total - 1.2, 0):.2f}:d=1.2"
+        parts.append(f"[{idx}:a]{fmt},atrim=0:{total:.2f},volume={'0.5' if voices else '0.9'},{fade}[m]")
+        idx += 1
+        if voices:
+            parts.append("[vo]asplit=2[vomix][vosc]")
+            parts.append("[m][vosc]sidechaincompress=threshold=0.015:ratio=12:attack=15:release=350[md]")
+            parts.append("[md][vomix]amix=inputs=2:normalize=0:duration=first[mix]")
+        else:
+            parts.append("[m]anull[mix]")
+    elif voices:
+        parts.append("[vo]anull[mix]")
+    else:
+        # Instagram prefers an audio track; use silence.
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
+        parts.append(f"[{idx}:a]anull[mix]")
+        idx += 1
+    parts.append(f"[mix]apad,atrim=0:{total:.2f}[a]")
+    return ";".join(parts), idx

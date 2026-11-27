@@ -1,4 +1,6 @@
-"""Create new images and video clips with Google's Gemini API (images: Gemini image models, video: Veo).
+"""Create new images, video clips and voiceovers with Google's Gemini API.
+
+Images: Gemini image models. Video: Veo. Voice: Gemini TTS models.
 
 One API key (GEMINI_API_KEY from Google AI Studio) covers both. Model names change often, so they are
 configurable (GEMINI_IMAGE_MODEL / GEMINI_VIDEO_MODEL).
@@ -7,8 +9,10 @@ configurable (GEMINI_IMAGE_MODEL / GEMINI_VIDEO_MODEL).
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import time
+import wave
 from typing import Any
 
 import httpx
@@ -24,10 +28,13 @@ class GenerationError(RuntimeError):
 
 class MediaGenerator:
     def __init__(self, api_key: str, image_model: str, video_model: str, http: httpx.Client | None = None,
-                 poll_interval: float = 10.0, poll_timeout: float = 600.0):
+                 poll_interval: float = 10.0, poll_timeout: float = 600.0,
+                 tts_model: str = "gemini-3.1-flash-tts-preview", voice: str = "Kore"):
         self.api_key = api_key
         self.image_model = image_model
         self.video_model = video_model
+        self.tts_model = tts_model
+        self.voice = voice
         self.http = http or httpx.Client(timeout=180, follow_redirects=True)
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
@@ -66,6 +73,27 @@ class MediaGenerator:
             data.get("candidates") or [{}])[0].get("finishReason", "no image returned")
         raise GenerationError(f"Gemini returned no image ({reason})")
 
+    # ------------------------------------------------------------ voice
+
+    def generate_speech(self, text: str, style: str = "") -> bytes:
+        """WAV bytes of `text` spoken. `style` is a natural-language direction (tone, accent, pace)."""
+        prompt = f"{style.strip()}: {text}" if style.strip() else text
+        body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}},
+            },
+        }
+        data = self._call("POST", f"{BASE}/models/{self.tts_model}:generateContent", json=body).json()
+        for cand in data.get("candidates", []):
+            for part in (cand.get("content") or {}).get("parts", []):
+                inline = part.get("inlineData") or part.get("inline_data")
+                if inline and inline.get("data"):
+                    audio = base64.b64decode(inline["data"])
+                    return audio if audio[:4] == b"RIFF" else pcm_to_wav(audio, _rate(inline.get("mimeType", "")))
+        raise GenerationError("Gemini returned no audio")
+
     # ------------------------------------------------------------ video
 
     def generate_video(self, prompt: str, aspect_ratio: str = "9:16") -> bytes:
@@ -103,3 +131,24 @@ def _find_video_uri(node: Any) -> str | None:
             if found:
                 return found
     return None
+
+
+def _rate(mime: str) -> int:
+    """'audio/L16;codec=pcm;rate=24000' -> 24000 (Gemini TTS default)."""
+    for piece in mime.split(";"):
+        if piece.strip().startswith("rate="):
+            try:
+                return int(piece.split("=", 1)[1])
+            except ValueError:
+                pass
+    return 24000
+
+
+def pcm_to_wav(pcm: bytes, rate: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()

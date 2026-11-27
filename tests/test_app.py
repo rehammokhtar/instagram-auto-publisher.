@@ -38,7 +38,8 @@ class FakeAI(ContentAI):
 
     def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None,
                       performance_notes="", viral_formulas=None, feedback=None, max_new_images=0,
-                      max_new_videos=0):
+                      max_new_videos=0, music_library=None, voiceover=False):
+        self.music_seen, self.voiceover_seen = music_library, voiceover
         self.last_library = library
         self.feedback_seen.append(feedback)
         self.generations += 1
@@ -49,11 +50,16 @@ class FakeAI(ContentAI):
             hook_options=[f"hook {n}" for n in range(10)], chosen_hook="Hook!",
             caption=f"Hook! {brief}\nbody v{self.generations}", hashtags=["#style", "fashion eg"],
             media_ids=ids + [999], new_visuals=list(self.plan),
-            reel_scenes=[ReelScene(media_id=i, start=50, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
-            + [ReelScene(media_id=999, start=0, text="bad", seconds=2)],
+            music_id=(music_library[0]["id"] if music_library else 0), music_reason="calm fits",
+            reel_scenes=[ReelScene(media_id=i, start=50, text=f"مشهد {n}", seconds=1.5,
+                                   voiceover=f"كلام المشهد {n}" if voiceover else "") for n, i in enumerate(ids)]
+            + [ReelScene(media_id=999, start=0, text="bad", seconds=2, voiceover="")],
             reasoning="test",
         )
-        return self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
+        draft = self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
+        if post_type != "reel":
+            draft.music_id = 0
+        return draft
 
     def analyze_video(self, frames, duration, brand):
         self.video_frames = frames
@@ -466,8 +472,17 @@ def test_on_screen_text_drops_emoji():
 
 
 class FakeGenerator:
-    def __init__(self, tmp: Path, fail: bool = False):
-        self.tmp, self.fail, self.calls = tmp, fail, []
+    tts_model, voice = "tts", "Kore"
+
+    def __init__(self, tmp: Path, fail: bool = False, speech_fail: bool = False):
+        self.tmp, self.fail, self.speech_fail, self.calls = tmp, fail, speech_fail, []
+
+    def generate_speech(self, text, style=""):
+        self.calls.append(("speech", text))
+        if self.speech_fail:
+            raise GenerationError("tts down")
+        from app.generate import pcm_to_wav
+        return pcm_to_wav(b"\x00\x00" * 24000 * 3)  # 3 seconds of silence
 
     def generate_image(self, prompt, aspect_ratio="4:5"):
         self.calls.append(("image", aspect_ratio))
@@ -490,11 +505,12 @@ def visual(kind):
 
 def test_validate_enforces_creation_budget_and_remaps_ids():
     draft = PostDraft(hook_options=[], chosen_hook="h", caption="c", hashtags=[], reasoning="r",
+                      music_id=0, music_reason="",
                       new_visuals=[visual("video"), visual("image"), visual("image")],
                       media_ids=[-1, -2, -3, 5],
-                      reel_scenes=[ReelScene(media_id=-1, start=0, text="a", seconds=3),
-                                   ReelScene(media_id=-2, start=0, text="b", seconds=3),
-                                   ReelScene(media_id=-3, start=0, text="c", seconds=3)])
+                      reel_scenes=[ReelScene(media_id=-1, start=0, text="a", seconds=3, voiceover=""),
+                                   ReelScene(media_id=-2, start=0, text="b", seconds=3, voiceover=""),
+                                   ReelScene(media_id=-3, start=0, text="c", seconds=3, voiceover="")])
     lib = [{"id": 5, "kind": "image"}]
     out = ContentAI._validate_media(draft.model_copy(deep=True), "reel", lib, max_new_images=1, max_new_videos=0)
     # video dropped (no video budget), first image kept and renumbered to -1, second image over budget
@@ -601,3 +617,89 @@ def test_media_generator_reports_blocked_prompt():
         lambda r: httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}}))))
     with pytest.raises(GenerationError, match="SAFETY"):
         gen.generate_image("p")
+
+
+def audio_streams(path: Path) -> list[str]:
+    import subprocess
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                          str(path)], capture_output=True, text=True).stdout.split()
+    return out
+
+
+def test_voiceover_stretches_scenes_and_is_cached(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path)
+    for c in ("red", "blue"):
+        svc.add_media(f"{c}.png", make_image(c))
+    pid = svc.create_post("reel", "reel", allow_create=False)
+    post = svc.db.get("posts", pid)
+    assert svc.ai.voiceover_seen is True and post["voiceover_on"] == 1
+    assert post["reel_scenes"][0]["voiceover"] == "كلام المشهد 0"
+    video = svc.settings.media_dir / post["video_filename"]
+    from app.reels import probe_duration
+    assert probe_duration(video) > 6.5  # 2 scenes stretched from 1.5s to fit 3s of speech each
+    assert "audio" in audio_streams(video)
+    speech_calls = len([c for c in svc.generator.calls if c[0] == "speech"])
+    svc.render_reel(pid)  # same text -> cached, no new TTS calls
+    assert len([c for c in svc.generator.calls if c[0] == "speech"]) == speech_calls
+
+
+def test_voiceover_failure_still_renders(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path, speech_fail=True)
+    svc.add_media("a.png", make_image())
+    post = svc.db.get("posts", svc.create_post("reel", "reel", allow_create=False))
+    assert (svc.settings.media_dir / post["video_filename"]).exists()
+    assert "tts down" in post["render_notes"]
+
+
+def test_music_auto_pick_none_and_fixed(env, tmp_path):
+    import subprocess
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    track = tmp_path / "calm_piano.mp3"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=5", str(track)],
+                   check=True)
+    tid = svc.add_media("calm_piano.mp3", track.read_bytes())
+    t = svc.db.get("media", tid)
+    assert t["kind"] == "audio" and t["description"] == "calm piano" and 4.5 < t["duration"] < 5.5
+
+    auto = svc.db.get("posts", svc.create_post("r", "reel"))
+    assert auto["audio_id"] == tid and auto["music_reason"] == "calm fits"
+    assert svc.ai.music_seen[0]["id"] == tid
+
+    none = svc.db.get("posts", svc.create_post("r", "reel", audio_id=0))
+    assert none["audio_id"] is None and svc.ai.music_seen == []
+
+    fixed = svc.db.get("posts", svc.create_post("r", "reel", audio_id=tid))
+    assert fixed["audio_id"] == tid and fixed["music_reason"] is None
+
+
+def test_audio_in_approved_folder_is_synced_once(env, tmp_path):
+    import subprocess
+    svc, _ = env
+    folder = tmp_path / "approved"
+    folder.mkdir()
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=2",
+                    str(folder / "happy.mp3")], check=True)
+    src = FolderSource(folder)
+    assert svc.sync_sources([src])["added"] == 1
+    assert svc.sync_sources([src])["added"] == 0
+    assert [a["description"] for a in svc.audios()] == ["happy"]
+
+
+def test_media_generator_speech_pcm_to_wav():
+    import base64
+    def handler(req):
+        body = json.loads(req.content)
+        assert body["generationConfig"]["responseModalities"] == ["AUDIO"]
+        assert body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
+        assert req.url.path.endswith("tts-model:generateContent")
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {
+            "mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(b"\x01\x00" * 2400).decode()}}]}}]})
+    gen = MediaGenerator("K", "i", "v", tts_model="tts-model",
+                         http=httpx.Client(transport=httpx.MockTransport(handler)))
+    wav = gen.generate_speech("أهلاً", "warm")
+    import wave
+    with wave.open(io.BytesIO(wav)) as w:
+        assert w.getframerate() == 24000 and w.getnframes() == 2400

@@ -91,6 +91,17 @@ decides per post and per reel scene: use a real photo/clip from the library, or 
 - Created visuals are saved to the library, marked "✨", and can be reused.
 - If creation fails (quota, safety filter), the post continues with library media only.
 
+### Voiceover and music
+
+- **Voiceover:** for reels, Claude writes a spoken line for every scene (in the brand's language and
+  dialect; the first line is the spoken hook). It is voiced with Gemini TTS (same `GEMINI_API_KEY`, voice
+  set by `GEMINI_TTS_VOICE`). Each scene stretches to fit its line (up to 12 s). Voice clips are cached, so
+  editing one line only re-voices that line. You can edit lines or turn voiceover off per post.
+- **Music:** upload royalty-free tracks (or drop them in the approved folder). Claude can't listen to audio,
+  so give each track a short mood description on the Media page ("calm piano, warm"). By default Claude
+  picks the best-fitting track for each reel and explains why; you can choose "no music" or a specific track.
+  The music fades out at the end and is automatically turned down while the voice speaks.
+
 Photos for feed posts are converted to 1080×1350 (4:5) with a blurred fill, because Instagram rejects
 feed photos taller than 4:5.
 

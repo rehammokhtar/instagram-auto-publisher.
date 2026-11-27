@@ -49,13 +49,24 @@
   <label>الكابشن</label><textarea name="caption" style="min-height:180px">{{ post.caption }}</textarea>
   <label>الهاشتاجات</label><input type="text" name="hashtags" value="{{ post.hashtags|join(' ') }}">
   {% if post.post_type == "reel" %}
+  <h2>🎵 الصوت</h2>
+  <div class="row">
+    <select name="music_id" style="max-width:320px">
+      <option value="">بدون موسيقى</option>
+      {% for a in audios %}<option value="{{ a.id }}" {{ "selected" if a.id == post.audio_id }}>{{ a.description }}</option>{% endfor %}
+    </select>
+    {% if can_voice %}<label style="font-weight:400;margin:0"><input type="checkbox" name="voiceover_on" value="1" {{ "checked" if post.voiceover_on }}> 🎙️ Voiceover</label>{% endif %}
+  </div>
+  {% if post.music_reason %}<p class="muted small">ليه التراك ده: {{ post.music_reason }}</p>{% endif %}
+  {% if post.render_notes %}<p class="small" style="color:var(--bad)">⚠️ {{ post.render_notes }}</p>{% endif %}
   <h2>مشاهد الريل</h2>
   <table>{% for s in post.reel_scenes %}
     <tr><td style="width:90px">{% if media.get(s.media_id) %}<img class="thumb" src="/files/{{ media[s.media_id].thumb or media[s.media_id].filename }}">{% if media[s.media_id].kind == "video" %}<div class="small muted">🎬 من {{ "%.1f"|format(s.start or 0) }}s</div>{% endif %}{% endif %}</td>
-      <td><input type="text" name="scene_text_{{ loop.index0 }}" value="{{ s.text }}"></td>
+      <td><input type="text" name="scene_text_{{ loop.index0 }}" value="{{ s.text }}" title="الكلام اللي على الشاشة">
+        <textarea name="scene_vo_{{ loop.index0 }}" class="small" style="min-height:50px;margin-top:4px" placeholder="🎙️ الـ voiceover">{{ s.voiceover or "" }}</textarea></td>
       <td style="width:90px"><input type="number" step="0.5" min="1" max="10" name="scene_seconds_{{ loop.index0 }}" value="{{ s.seconds }}"></td></tr>
   {% endfor %}</table>
-  <p class="muted small">لو غيرتي النص أو المدة، الريل هيتعمل تاني.</p>
+  <p class="muted small">لو غيرتي الكلام أو المدة أو الموسيقى أو الـ voiceover، الريل هيتعمل تاني. ولو الـ voiceover أطول من المشهد، المشهد بيطول لوحده.</p>
   {% endif %}
   <p><button>حفظ</button></p>
 </form>

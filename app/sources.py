@@ -13,7 +13,8 @@ from typing import Callable, Protocol
 
 import httpx
 
-MEDIA_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".mp4", ".mov", ".m4v", ".3gp", ".webm"}
+MEDIA_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".mp4", ".mov", ".m4v", ".3gp", ".webm",
+             ".mp3", ".m4a", ".aac", ".wav"}  # audio = music tracks for reels
 MAX_BYTES = 500 * 1024 * 1024  # skip anything bigger than 500 MB
 
 
@@ -91,7 +92,7 @@ class DriveSource:
                 params["pageToken"] = page
             data = self._get(self.API, **params).json()
             for f in data.get("files", []):
-                if Path(f["name"]).suffix.lower() in MEDIA_EXT or f.get("mimeType", "").startswith(("image/", "video/")):
+                if Path(f["name"]).suffix.lower() in MEDIA_EXT or f.get("mimeType", "").startswith(("image/", "video/", "audio/")):
                     version = f.get("md5Checksum") or f.get("modifiedTime", "")
                     out.append(RemoteFile(key=f"{f['id']}|{version}", name=f["name"], size=int(f.get("size") or 0)))
             page = data.get("nextPageToken")

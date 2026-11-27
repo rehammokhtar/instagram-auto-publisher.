@@ -40,9 +40,17 @@
   </div>
 {% else %}<p class="muted">لسه مفيش صور أو فيديوهات.</p>{% endfor %}
 </div>
-{% if audios %}<h2>الموسيقى</h2>
-<div class="card">{% for a in audios %}
-  <div class="row"><span>🎵 {{ a.original_name }}</span><audio controls src="/files/{{ a.filename }}"></audio>
-  <form method="post" action="/media/{{ a.id }}/delete"><button class="danger small">مسح</button></form></div>
-{% endfor %}</div>{% endif %}
+<h2>🎵 مكتبة الموسيقى</h2>
+<div class="card">
+  <p class="muted small">البرنامج بيختار التراك المناسب لكل ريل. هو مش بيسمع المزيكا، فاكتبي جنب كل تراك إحساسه (مثلاً: «هادي ودافي، بيانو» أو «مبهج وسريع، مناسب للأنشطة»).
+  استخدمي مزيكا مسموح بيها (royalty-free) زي YouTube Audio Library أو Pixabay Music، عشان Instagram ممكن يكتم الريل لو المزيكا عليها حقوق.</p>
+  {% for a in audios %}
+  <form method="post" action="/media/{{ a.id }}/describe" class="row" style="margin:6px 0">
+    <audio controls preload="none" src="/files/{{ a.filename }}" style="max-width:220px"></audio>
+    <input type="text" name="description" value="{{ a.description }}" style="max-width:340px">
+    <button class="ghost small">حفظ</button>
+    <button class="danger small" formaction="/media/{{ a.id }}/delete" onclick="return confirm('تمسحي التراك؟')">مسح</button>
+  </form>
+  {% else %}<p class="muted small">لسه مفيش موسيقى. ارفعيها من فوق (MP3/M4A)، أو حطيها في فولدر الموافقات.</p>{% endfor %}
+</div>
 {% endblock %}
