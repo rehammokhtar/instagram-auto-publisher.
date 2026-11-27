@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>البوستات</h1>
+  <a class="btn" href="/posts/new">+ بوست جديد</a>
+</div>
+{% if not brand_ready %}<div class="card">👋 ابدأي من <a href="/settings">بيانات البراند</a>، وبعدين <a href="/media">ارفعي صورك</a>.</div>{% endif %}
+<p class="muted">النشر الأوتوماتيك: كل دقيقة بيتنشر أي بوست حالته <span class="badge approved">approved</span> وجه معاده.
+{% if settings.auto_approve %}<b>AUTO_APPROVE شغال</b>: البوستات الجديدة بتتوافق لوحدها.{% endif %}</p>
+<div class="grid">
+{% for p in posts %}
+  <a class="card" href="/posts/{{ p.id }}" style="text-decoration:none;color:inherit;margin:0">
+    {% set first = media.get(p.media_ids[0]) if p.media_ids else None %}
+    {% if first %}<img class="thumb" src="/files/{{ first.filename }}" alt="">{% endif %}
+    <div class="row" style="margin-top:8px"><span class="badge {{ p.status }}">{{ p.status }}</span><span class="small">{{ p.post_type }}</span></div>
+    <div class="small">{{ p.caption[:90] }}…</div>
+    {% if p.scheduled_at %}<div class="muted small">🕒 <span data-utc="{{ p.scheduled_at }}">{{ p.scheduled_at }}</span></div>{% endif %}
+  </a>
+{% else %}
+  <p class="muted">لسه مفيش بوستات.</p>
+{% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,127 @@
+"""Build a vertical 1080x1920 Reel from library images with ffmpeg.
+
+Each scene = one image with a slow Ken-Burns zoom and its on-screen text.
+Text is rendered with Pillow (supports Arabic shaping/RTL via libraqm), then overlaid.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont, features
+
+W, H, FPS = 1080, 1920, 30
+
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+
+
+class ReelError(RuntimeError):
+    pass
+
+
+@dataclass
+class Scene:
+    image: Path
+    text: str
+    seconds: float
+
+
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    for path in FONT_CANDIDATES:
+        if Path(path).exists():
+            layout = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
+            return ImageFont.truetype(path, size, layout_engine=layout)
+    return ImageFont.load_default(size)
+
+
+def _is_rtl(text: str) -> bool:
+    return any("\u0590" <= ch <= "\u08ff" for ch in text)
+
+
+def render_text_card(text: str, out: Path) -> Path:
+    """Transparent 1080x1920 PNG with the scene text in a rounded box, lower third."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if not text.strip():
+        img.save(out)
+        return out
+    draw = ImageDraw.Draw(img)
+    font = _font(72)
+    lines = textwrap.wrap(text.strip(), width=22) or [text]
+    kwargs = {"direction": "rtl"} if _is_rtl(text) and features.check("raqm") else {}
+    boxes = [draw.textbbox((0, 0), ln, font=font, **kwargs) for ln in lines]
+    line_h = max(b[3] - b[1] for b in boxes) + 24
+    block_w = max(b[2] - b[0] for b in boxes) + 100
+    block_h = line_h * len(lines) + 60
+    top = int(H * 0.68) - block_h // 2
+    left = (W - block_w) // 2
+    draw.rounded_rectangle((left, top, left + block_w, top + block_h), radius=36, fill=(0, 0, 0, 150))
+    y = top + 30
+    for ln, b in zip(lines, boxes):
+        x = (W - (b[2] - b[0])) // 2 - b[0]
+        draw.text((x, y - b[1]), ln, font=font, fill="white", **kwargs)
+        y += line_h
+    img.save(out)
+    return out
+
+
+def _run(cmd: list[str]) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ReelError(f"ffmpeg failed: {proc.stderr[-800:]}")
+
+
+def build_reel(scenes: list[Scene], out_dir: Path, audio: Path | None = None) -> Path:
+    if not shutil.which("ffmpeg"):
+        raise ReelError("ffmpeg is not installed")
+    if not scenes:
+        raise ReelError("A reel needs at least one scene")
+    out = out_dir / f"reel_{uuid.uuid4().hex[:10]}.mp4"
+    with tempfile.TemporaryDirectory() as tmp_str:
+        tmp = Path(tmp_str)
+        segments = []
+        for i, scene in enumerate(scenes):
+            frames = max(int(scene.seconds * FPS), FPS)
+            card = render_text_card(scene.text, tmp / f"card{i}.png")
+            seg = tmp / f"seg{i}.mp4"
+            zoom_in = i % 2 == 0  # alternate zoom direction for variety
+            zoom = f"min(1+0.0015*on,1.15)" if zoom_in else f"max(1.15-0.0015*on,1)"
+            vf = (
+                f"[0:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase,"
+                f"crop={W * 2}:{H * 2},"
+                f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
+                f"setsar=1[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]"
+            )
+            _run([
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(scene.image), "-i", str(card),
+                "-filter_complex", vf, "-map", "[v]",
+                "-frames:v", str(frames), "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(seg),
+            ])
+            segments.append(seg)
+
+        concat_list = tmp / "list.txt"
+        concat_list.write_text("".join(f"file '{s}'\n" for s in segments))
+        total = sum(max(s.seconds, 1.0) for s in scenes)
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list)]
+        if audio:
+            cmd += ["-stream_loop", "-1", "-i", str(audio), "-map", "0:v", "-map", "1:a",
+                    "-c:a", "aac", "-b:a", "128k", "-af", f"afade=t=out:st={max(total - 1, 0)}:d=1"]
+        else:
+            # Instagram prefers an audio track; add silence.
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-map", "0:v", "-map", "1:a",
+                    "-c:a", "aac", "-b:a", "64k"]
+        cmd += ["-c:v", "copy", "-shortest", "-movflags", "+faststart", str(out)]
+        _run(cmd)
+    return out

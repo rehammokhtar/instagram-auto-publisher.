@@ -1,0 +1,252 @@
+import io
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.ai import (AccountInsight, CompetitorReport, ContentAI, ImageAnalysis, PostDraft, PostIdea,
+                    ReelScene, Trend, TrendReport)
+from app.config import Settings
+from app.db import Database
+from app.instagram import InstagramClient, InstagramError
+from app.main import create_app
+from app.services import Services, normalize_time
+
+
+class FakeAI(ContentAI):
+    """Stands in for Claude so tests are free and deterministic."""
+
+    def __init__(self):
+        super().__init__(client=object())
+        self.last_library = None
+
+    def analyze_image(self, path, brand):
+        return ImageAnalysis(description=f"photo {path.name[:6]}", tags=["red", "bag"], best_use="product shot")
+
+    def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None):
+        self.last_library = library
+        ids = [m["id"] for m in library]
+        draft = PostDraft(
+            caption=f"Hook! {brief}", hashtags=["#style", "fashion eg"], media_ids=ids + [999],
+            reel_scenes=[ReelScene(media_id=i, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
+            + [ReelScene(media_id=999, text="bad", seconds=2)],
+            reasoning="test",
+        )
+        return self._validate_media(draft, post_type, set(ids))
+
+    def analyze_competitors(self, snapshots, brand):
+        return CompetitorReport(
+            summary="ok", opportunities=["reels"],
+            accounts=[AccountInsight(username=s["username"], content_themes=["a"], best_formats=["reel"],
+                                     posting_frequency="daily", what_works=["x"], weaknesses=["y"])
+                      for s in snapshots],
+            post_ideas=[PostIdea(title="t", format="reel", hook="h", brief="b")],
+        )
+
+    def research_trends_web(self, brand, seeds):
+        return "notes"
+
+    def analyze_trends(self, brand, web_notes, hashtag_data):
+        return TrendReport(summary="hot", trends=[Trend(name="n", why_now="w", how_to_use="u")],
+                           hashtags_to_use=["eg"], post_ideas=[])
+
+
+class GraphMock:
+    """Records Graph API calls and returns plausible responses."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.split("/", 2)[-1]
+        params = dict(request.url.params) if request.method == "GET" else dict(
+            httpx.QueryParams(request.content.decode()))
+        self.calls.append((request.method, path, params))
+        if path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "IG_PUBLISHED"})
+        if path.endswith("/media") and request.method == "POST":
+            return httpx.Response(200, json={"id": f"C{len(self.calls)}"})
+        if path.startswith("C"):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if "business_discovery" in params.get("fields", ""):
+            if "ghost" in params["fields"]:
+                return httpx.Response(400, json={"error": {"message": "not a business account"}})
+            return httpx.Response(200, json={"business_discovery": {
+                "username": "rival", "followers_count": 1000,
+                "media": {"data": [{"caption": "hi", "like_count": 90, "comments_count": 10}]}}})
+        if path == "ig_hashtag_search":
+            return httpx.Response(200, json={"data": [{"id": "H1"}]})
+        if path == "H1/top_media":
+            return httpx.Response(200, json={"data": [{"caption": "trend", "like_count": 5}]})
+        return httpx.Response(404, json={"error": {"message": f"unexpected {path}"}})
+
+
+def make_image(color="red") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def env(tmp_path):
+    settings = Settings(data_dir=tmp_path, ig_user_id="123", ig_access_token="tok", graph_api_version="v23.0",
+                        public_base_url="https://pub.example", dry_run=False, auto_approve=False)
+    graph = GraphMock()
+    ig = InstagramClient("123", "tok", http=httpx.Client(transport=httpx.MockTransport(graph)), poll_interval=0)
+    svc = Services(settings, Database(settings.db_path), FakeAI(), ig)
+    svc.db.set_setting("brand_name", "Test Brand")
+    return svc, graph
+
+
+def test_upload_converts_to_jpeg_and_describes(env):
+    svc, _ = env
+    mid = svc.add_media("p.png", make_image())
+    m = svc.db.get("media", mid)
+    assert m["filename"].endswith(".jpg")
+    assert m["description"].startswith("photo") and m["tags"] == ["red", "bag"]
+    with Image.open(svc.settings.media_dir / m["filename"]) as img:
+        assert img.format == "JPEG"
+
+
+def test_rejects_unknown_file(env):
+    svc, _ = env
+    with pytest.raises(Exception):
+        svc.add_media("notes.txt", b"hello")
+
+
+def test_carousel_post_drops_invalid_media_and_publishes(env):
+    svc, graph = env
+    ids = [svc.add_media(f"{c}.png", make_image(c)) for c in ("red", "blue")]
+    pid = svc.create_post("new bag", "carousel")
+    post = svc.db.get("posts", pid)
+    assert sorted(post["media_ids"]) == ids  # 999 (hallucinated id) removed
+    assert post["hashtags"] == ["style", "fashioneg"]
+    svc.approve(pid, None)
+    assert svc.publish(pid) == "IG_PUBLISHED"
+    assert svc.db.get("posts", pid)["status"] == "published"
+    parent = [c for c in graph.calls if c[2].get("media_type") == "CAROUSEL"][0]
+    assert len(parent[2]["children"].split(",")) == 2
+    assert "#style" in parent[2]["caption"]
+    child_urls = [c[2]["image_url"] for c in graph.calls if "image_url" in c[2]]
+    assert all(u.startswith("https://pub.example/files/") for u in child_urls)
+
+
+def test_publish_requires_approval_and_is_not_repeated(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    with pytest.raises(Exception):
+        svc.publish(pid)  # still a draft
+    svc.approve(pid, None)
+    svc.publish(pid)
+    with pytest.raises(Exception):
+        svc.publish(pid)  # already published
+
+
+def test_reel_is_rendered_and_published_as_reels(env):
+    svc, graph = env
+    for c in ("red", "green"):
+        svc.add_media(f"{c}.png", make_image(c))
+    pid = svc.create_post("reel brief", "reel")
+    post = svc.db.get("posts", pid)
+    video = svc.settings.media_dir / post["video_filename"]
+    assert video.exists() and video.stat().st_size > 10_000
+    assert len(post["reel_scenes"]) == 2
+    svc.approve(pid, None)
+    svc.publish(pid)
+    reel = [c for c in graph.calls if c[2].get("media_type") == "REELS"][0]
+    assert reel[2]["video_url"].endswith(".mp4")
+
+
+def test_scheduler_only_publishes_due_posts(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    due = svc.create_post("due", "image")
+    later = svc.create_post("later", "image")
+    svc.approve(due, "2020-01-01T10:00:00+00:00")
+    svc.approve(later, "2999-01-01T10:00:00+00:00")
+    assert svc.publish_due() == [due]
+    assert svc.db.get("posts", later)["status"] == "approved"
+
+
+def test_failed_publish_marks_post_failed(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    svc.approve(pid, None)
+    svc.ig.token = ""  # simulate broken config
+    with pytest.raises(Exception):
+        svc.publish(pid)
+    post = svc.db.get("posts", pid)
+    assert post["status"] == "failed" and "not configured" in post["error"]
+
+
+def test_auto_approve(env):
+    svc, _ = env
+    svc.settings.auto_approve = True
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    assert svc.db.get("posts", pid)["status"] == "approved"
+
+
+def test_competitor_analysis_keeps_going_when_one_account_fails(env):
+    svc, _ = env
+    svc.db.insert("competitors", username="rival")
+    svc.db.insert("competitors", username="ghost")
+    report = svc.analyze_competitors()
+    assert [a["username"] for a in report["accounts"]] == ["rival"]
+    assert "ghost" in report["errors"][0]
+    snap = svc.db.query("SELECT * FROM competitors WHERE username='rival'")[0]["snapshot"]
+    assert snap["posts"][0]["engagement_rate"] == 10.0
+
+
+def test_trends_report_feeds_post_generation(env):
+    svc, graph = env
+    report = svc.analyze_trends(["fashion"])
+    assert report["summary"] == "hot"
+    assert any(c[1] == "H1/top_media" for c in graph.calls)
+    assert svc.db.latest_report("trends")["data"]["seed_hashtags"] == ["fashion"]
+
+
+def test_dry_run_never_calls_graph(env):
+    svc, graph = env
+    svc.ig.dry_run = True
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    svc.approve(pid, None)
+    assert svc.publish(pid).startswith("dryrun-")
+    assert graph.calls == []
+
+
+def test_normalize_time_uses_browser_offset():
+    # Cairo (UTC+2) -> getTimezoneOffset() == -120
+    assert normalize_time("2026-12-01T20:00", -120) == "2026-12-01T18:00:00+00:00"
+    assert normalize_time("2026-12-01T20:00:00+00:00") == "2026-12-01T20:00:00+00:00"
+
+
+def test_graph_error_message_surfaces():
+    ig = InstagramClient("1", "t", http=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(400, json={"error": {"message": "Invalid token"}}))))
+    with pytest.raises(InstagramError, match="Invalid token"):
+        ig.publish_image("https://x/y.jpg", "c")
+
+
+def test_web_ui_end_to_end(env):
+    svc, _ = env
+    client = TestClient(create_app(svc, start_scheduler=False))
+    assert client.get("/").status_code == 200
+    r = client.post("/media", files=[("files", ("a.png", make_image(), "image/png"))], follow_redirects=False)
+    assert r.status_code == 303
+    r = client.post("/posts", data={"brief": "hello", "post_type": "image", "tz_offset": "-120"},
+                    follow_redirects=False)
+    assert r.headers["location"].startswith("/posts/")
+    detail = client.get(r.headers["location"])
+    assert "Hook! hello" in detail.text
+    pid = int(r.headers["location"].split("/")[2].split("?")[0])
+    client.post(f"/posts/{pid}/approve", data={"scheduled_at": "2026-12-01T20:00", "tz_offset": "-120"})
+    assert svc.db.get("posts", pid)["scheduled_at"] == "2026-12-01T18:00:00+00:00"
+    for page in ("/media", "/settings", "/trends", "/competitors", "/posts/new"):
+        assert client.get(page).status_code == 200, page

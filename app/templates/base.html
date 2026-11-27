@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Auto-Publisher{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<nav>
+  <span class="logo">📸 Auto-Publisher</span>
+  <a href="/">البوستات</a>
+  <a href="/posts/new">+ بوست جديد</a>
+  <a href="/media">الصور</a>
+  <a href="/trends">التريندات</a>
+  <a href="/competitors">المنافسين</a>
+  <a href="/settings">البراند</a>
+</nav>
+<main>
+  {% if settings.dry_run %}<div class="banner">⚠️ <b>Dry run</b>: مفيش نشر حقيقي. ضيفي <code>IG_USER_ID</code> و<code>IG_ACCESS_TOKEN</code> في <code>.env</code> وخلي <code>DRY_RUN=false</code>.</div>{% endif %}
+  {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="flash err">{{ err }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+<script>
+  // Send the browser's timezone with every schedule form, so times are read in the user's local time.
+  document.querySelectorAll('input[name=tz_offset]').forEach(i => i.value = new Date().getTimezoneOffset());
+  // Show a waiting state on slow (AI) forms.
+  document.querySelectorAll('form[data-slow]').forEach(f => f.addEventListener('submit', () => {
+    const b = f.querySelector('button[type=submit],button:not([type])');
+    if (b) { b.disabled = true; b.textContent = '⏳ ' + (f.dataset.slow || 'استني شوية...'); }
+  }));
+  // Show stored UTC times in local time.
+  document.querySelectorAll('[data-utc]').forEach(e => { const d = new Date(e.dataset.utc); if (!isNaN(d)) e.textContent = d.toLocaleString(); });
+</script>
+</body>
+</html>

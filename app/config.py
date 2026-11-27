@@ -1,0 +1,67 @@
+"""Runtime settings, read from environment variables (optionally a .env file)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass
+class Settings:
+    data_dir: Path
+    ig_user_id: str
+    ig_access_token: str
+    graph_api_version: str
+    public_base_url: str
+    dry_run: bool
+    auto_approve: bool
+    claude_model: str = "claude-opus-5-5"
+    media_dir: Path = field(init=False)
+    db_path: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.media_dir = self.data_dir / "media"
+        self.db_path = self.data_dir / "app.db"
+        self.media_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def instagram_configured(self) -> bool:
+        return bool(self.ig_user_id and self.ig_access_token)
+
+    def public_url(self, filename: str) -> str:
+        return f"{self.public_base_url.rstrip('/')}/files/{filename}"
+
+
+def load_settings() -> Settings:
+    _load_dotenv(Path(".env"))
+    token = os.environ.get("IG_ACCESS_TOKEN", "")
+    user_id = os.environ.get("IG_USER_ID", "")
+    return Settings(
+        data_dir=Path(os.environ.get("DATA_DIR", "./data")).resolve(),
+        ig_user_id=user_id,
+        ig_access_token=token,
+        graph_api_version=os.environ.get("GRAPH_API_VERSION", "v23.0"),
+        public_base_url=os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000"),
+        # Without credentials we can't publish, so default to a safe dry run.
+        dry_run=_bool("DRY_RUN", default=not (token and user_id)),
+        auto_approve=_bool("AUTO_APPROVE", default=False),
+    )

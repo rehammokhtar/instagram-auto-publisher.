@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>مكتبة الصور</h1>
+<form class="card" method="post" enctype="multipart/form-data" data-slow="بيترفع وClaude بيحلل الصور...">
+  <label>ارفعي صور (JPG/PNG/WebP) أو موسيقى للريلز (MP3/M4A)</label>
+  <input type="file" name="files" multiple accept="image/*,audio/*">
+  <p class="muted small">كل صورة Claude بيوصفها ويحطلها tags، وده اللي بيخليه يختار الصورة الصح للكلام الصح. لو الوصف غلط عدليه.</p>
+  <button>رفع</button>
+</form>
+<div class="grid">
+{% for m in images %}
+  <div class="card" style="margin:0">
+    <img class="thumb" src="/files/{{ m.filename }}" alt="">
+    <form method="post" action="/media/{{ m.id }}/edit">
+      <label class="small">#{{ m.id }} الوصف</label>
+      <textarea name="description" class="small">{{ m.description }}</textarea>
+      <input type="text" name="tags" class="small" value="{{ m.tags|join(', ') }}">
+      <div class="row" style="margin-top:6px">
+        <button class="ghost small">حفظ</button>
+        <button class="ghost small" formaction="/media/{{ m.id }}/reanalyze">تحليل تاني</button>
+        <button class="danger small" formaction="/media/{{ m.id }}/delete" onclick="return confirm('تمسحي الصورة؟')">مسح</button>
+      </div>
+    </form>
+  </div>
+{% else %}<p class="muted">لسه مفيش صور.</p>{% endfor %}
+</div>
+{% if audios %}<h2>الموسيقى</h2>
+<div class="card">{% for a in audios %}
+  <div class="row"><span>🎵 {{ a.original_name }}</span><audio controls src="/files/{{ a.filename }}"></audio>
+  <form method="post" action="/media/{{ a.id }}/delete"><button class="danger small">مسح</button></form></div>
+{% endfor %}</div>{% endif %}
+{% endblock %}

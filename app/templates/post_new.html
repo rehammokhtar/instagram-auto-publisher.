@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>بوست جديد</h1>
+<form class="card" method="post" action="/posts" data-slow="Claude بيكتب ويعمل البوست...">
+  <label>عايزة البوست عن إيه؟</label>
+  <textarea name="brief" required placeholder="مثلاً: ريل يعرض 3 طرق نلبس بيها الشنطة الجديدة، hook قوي في أول ثانية">{{ brief }}</textarea>
+  <label>النوع</label>
+  <select name="post_type">
+    {% for t, n in [("reel","Reel 🎬"),("carousel","Carousel 🖼️"),("image","صورة واحدة")] %}
+    <option value="{{ t }}" {{ "selected" if t == post_type }}>{{ n }}</option>{% endfor %}
+  </select>
+  {% if audios %}<label>موسيقى للريل (اختياري)</label>
+  <select name="audio_id"><option value="">بدون</option>{% for a in audios %}<option value="{{ a.id }}">{{ a.original_name }}</option>{% endfor %}</select>{% endif %}
+  <label>معاد النشر (اختياري، ممكن تحدديه بعدين)</label>
+  <input type="datetime-local" name="scheduled_at"><input type="hidden" name="tz_offset">
+  <label>تختاري صور معينة؟ (لو مختارتيش، Claude هيختار الأنسب من المكتبة)</label>
+  <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(110px,1fr))">
+  {% for m in images %}
+    <label class="pick" title="{{ m.description }}"><input type="checkbox" name="media_ids" value="{{ m.id }}"><img class="thumb" src="/files/{{ m.filename }}" alt=""></label>
+  {% else %}<p class="muted">ارفعي صور الأول من <a href="/media">المكتبة</a>.</p>{% endfor %}
+  </div>
+  <p><button>اعمل البوست ✨</button></p>
+</form>
+{% endblock %}

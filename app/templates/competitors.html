@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>تحليل المنافسين</h1>
+<div class="card">
+  <form method="post" action="/competitors" class="row">
+    <input type="text" name="username" placeholder="@username1, @username2" style="max-width:380px">
+    <button class="ghost">إضافة</button>
+  </form>
+  <p class="muted small">لازم يكونوا حسابات Business أو Creator (قيد من Instagram API).</p>
+  {% for c in competitors %}
+  <div class="row small"><span>@{{ c.username }}</span>
+    {% if c.snapshot %}<span class="muted">{{ c.snapshot.followers_count }} follower · آخر تحديث <span data-utc="{{ c.updated_at }}"></span></span>{% endif %}
+    <form method="post" action="/competitors/{{ c.id }}/delete"><button class="ghost small">✕</button></form></div>
+  {% endfor %}
+  {% if competitors %}<form method="post" action="/competitors/analyze" data-slow="بيجيب البيانات وClaude بيحلل..." style="margin-top:10px"><button>حلّل دلوقتي 🔍</button></form>{% endif %}
+</div>
+{% if report %}{% set r = report.data %}
+<div class="card">
+  <p class="muted small">آخر تحليل: <span data-utc="{{ report.created_at }}"></span></p>
+  {% if r.errors %}<div class="flash err small">{{ r.errors|join(' | ') }}</div>{% endif %}
+  <p>{{ r.summary }}</p>
+  <h2>الفرص</h2><ul class="tight">{% for o in r.opportunities %}<li>{{ o }}</li>{% endfor %}</ul>
+</div>
+<div class="grid">{% for a in r.accounts %}
+  <div class="card" style="margin:0"><b>@{{ a.username }}</b>
+    <div class="small">📅 {{ a.posting_frequency }}</div>
+    <div class="small"><b>المواضيع:</b> {{ a.content_themes|join('، ') }}</div>
+    <div class="small"><b>أحسن format:</b> {{ a.best_formats|join('، ') }}</div>
+    <div class="small"><b>اللي ناجح:</b><ul class="tight">{% for w in a.what_works %}<li>{{ w }}</li>{% endfor %}</ul></div>
+    <div class="small"><b>نقط ضعف:</b><ul class="tight">{% for w in a.weaknesses %}<li>{{ w }}</li>{% endfor %}</ul></div>
+  </div>{% endfor %}</div>
+<div class="card"><h2>أفكار بوستات</h2>{% set ideas = r.post_ideas %}{% include "_ideas.html" %}</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>بوست #{{ post.id }} <span class="badge {{ post.status }}">{{ post.status }}</span></h1>
+  <span class="muted">{{ post.post_type }}{% if post.ig_media_id %} · IG: {{ post.ig_media_id }}{% endif %}</span>
+</div>
+{% if post.error %}<div class="flash err">آخر خطأ: {{ post.error }}</div>{% endif %}
+<div class="card">
+  {% if post.post_type == "reel" and post.video_filename %}
+    <video controls src="/files/{{ post.video_filename }}"></video>
+  {% else %}
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
+    {% for mid in post.media_ids %}{% if media.get(mid) %}<img class="thumb" src="/files/{{ media[mid].filename }}" title="{{ media[mid].description }}">{% endif %}{% endfor %}
+    </div>
+  {% endif %}
+  <p class="muted small">الطلب: {{ post.brief }}</p>
+</div>
+
+<form class="card" method="post" action="/posts/{{ post.id }}/edit" data-slow="بيتحفظ...">
+  <h2>تعديل</h2>
+  <label>الكابشن</label><textarea name="caption" style="min-height:180px">{{ post.caption }}</textarea>
+  <label>الهاشتاجات</label><input type="text" name="hashtags" value="{{ post.hashtags|join(' ') }}">
+  {% if post.post_type == "reel" %}
+  <h2>مشاهد الريل</h2>
+  <table>{% for s in post.reel_scenes %}
+    <tr><td style="width:90px">{% if media.get(s.media_id) %}<img class="thumb" src="/files/{{ media[s.media_id].filename }}">{% endif %}</td>
+      <td><input type="text" name="scene_text_{{ loop.index0 }}" value="{{ s.text }}"></td>
+      <td style="width:90px"><input type="number" step="0.5" min="1" max="10" name="scene_seconds_{{ loop.index0 }}" value="{{ s.seconds }}"></td></tr>
+  {% endfor %}</table>
+  <p class="muted small">لو غيرتي النص أو المدة، الريل هيتعمل تاني.</p>
+  {% endif %}
+  <p><button>حفظ</button></p>
+</form>
+
+{% if post.status != "published" %}
+<div class="card">
+  <h2>النشر</h2>
+  {% if post.scheduled_at %}<p>المعاد: <b data-utc="{{ post.scheduled_at }}">{{ post.scheduled_at }}</b></p>{% endif %}
+  <form method="post" action="/posts/{{ post.id }}/approve" class="row">
+    <input type="datetime-local" name="scheduled_at" style="max-width:260px"><input type="hidden" name="tz_offset">
+    <button>موافقة وجدولة ✅</button>
+  </form>
+  <p class="muted small">لو سبتي المعاد فاضي هيتنشر خلال دقيقة.</p>
+  <div class="row">
+    <form method="post" action="/posts/{{ post.id }}/publish" data-slow="بينشر على Instagram..."><button class="ghost">انشر دلوقتي</button></form>
+    {% if post.status in ["approved","failed"] %}<form method="post" action="/posts/{{ post.id }}/unapprove"><button class="ghost">رجعه draft</button></form>{% endif %}
+    <form method="post" action="/posts/{{ post.id }}/delete" onsubmit="return confirm('تمسحي البوست؟')"><button class="danger">مسح</button></form>
+  </div>
+</div>
+{% endif %}
+<details class="card"><summary>الكابشن النهائي اللي هيتنشر</summary><pre style="white-space:pre-wrap">{{ full_caption }}</pre></details>
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>بيانات البراند</h1>
+<form class="card" method="post">
+  <p class="muted">Claude بيستخدم البيانات دي في كل كابشن وتحليل.</p>
+  <label>اسم البراند</label><input type="text" name="brand_name" value="{{ brand.brand_name }}">
+  <label>المجال / بنبيع إيه</label><textarea name="niche">{{ brand.niche }}</textarea>
+  <label>الجمهور المستهدف</label><textarea name="audience">{{ brand.audience }}</textarea>
+  <label>نبرة الصوت (tone)</label><input type="text" name="tone" value="{{ brand.tone }}" placeholder="ودود، خفيف، عملي...">
+  <label>لغة الكابشن</label><input type="text" name="language" value="{{ brand.language }}">
+  <label>البلد / المنطقة</label><input type="text" name="region" value="{{ brand.region }}" placeholder="مصر">
+  <p><button>حفظ</button></p>
+</form>
+<div class="card small">
+  <b>حالة الربط:</b>
+  Instagram: {{ "✅ متوصل" if settings.instagram_configured else "❌ مش متوصل" }} ·
+  Dry run: {{ settings.dry_run }} · Auto-approve: {{ settings.auto_approve }} ·
+  Public URL: <code>{{ settings.public_base_url }}</code>
+</div>
+{% endblock %}

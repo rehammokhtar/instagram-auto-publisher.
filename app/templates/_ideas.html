@@ -1,0 +1,7 @@
+{% for idea in ideas %}
+<div class="idea">
+  <b>{{ idea.title }}</b> <span class="badge">{{ idea.format }}</span>
+  <div class="small">🎣 {{ idea.hook }}</div>
+  <a class="btn small" style="margin-top:6px" href="/posts/new?post_type={{ idea.format }}&brief={{ (idea.hook ~ ' — ' ~ idea.brief)|urlencode }}">اعملي البوست ده ✨</a>
+</div>
+{% endfor %}

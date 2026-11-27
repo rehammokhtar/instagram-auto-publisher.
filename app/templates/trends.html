@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>التريندات</h1>
+<form class="card" method="post" action="/trends/analyze" data-slow="Claude بيدور على النت وبيحلل...">
+  <label>هاشتاجات المجال (اختياري، لحد 5)</label>
+  <input type="text" name="hashtags" value="{{ seeds }}" placeholder="#fashion #egyptfashion">
+  <p class="muted small">بيدور على النت باستخدام Claude web search، وبيبص على top posts للهاشتاجات دي من Instagram، وكمان بياخد آخر تحليل للمنافسين. التريندات دي بتدخل أوتوماتيك في أي بوست جديد.</p>
+  <button>هات التريندات 🔥</button>
+</form>
+{% if report %}{% set r = report.data %}
+<div class="card">
+  <p class="muted small">آخر تحديث: <span data-utc="{{ report.created_at }}"></span></p>
+  {% if r.errors %}<div class="flash err small">{{ r.errors|join(' | ') }}</div>{% endif %}
+  <p>{{ r.summary }}</p>
+  <p class="small"><b>هاشتاجات:</b> {% for h in r.hashtags_to_use %}#{{ h }} {% endfor %}</p>
+</div>
+<div class="grid">{% for t in r.trends %}
+  <div class="card" style="margin:0"><b>{{ t.name }}</b><div class="small">⏱️ {{ t.why_now }}</div><div class="small">💡 {{ t.how_to_use }}</div></div>
+{% endfor %}</div>
+<div class="card"><h2>أفكار بوستات</h2>{% set ideas = r.post_ideas %}{% include "_ideas.html" %}</div>
+{% endif %}
+{% endblock %}
