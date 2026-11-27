@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import statistics
 import time
 import uuid
 from typing import Any
@@ -127,8 +128,15 @@ class InstagramClient:
             p["engagement_rate"] = round(p["engagement"] / followers * 100, 2) if followers else None
             if p.get("caption"):
                 p["caption"] = p["caption"][:600]
+        mark_outliers(posts)
         data["posts"] = posts
         return data
+
+    def media_insights(self, media_id: str) -> dict:
+        """Reach, saves, shares and total interactions for one of OUR posts."""
+        rows = self._request("GET", f"{media_id}/insights", metric="reach,saved,shares,total_interactions")
+        return {r["name"]: (r.get("values") or [{}])[0].get("value", r.get("total_value", {}).get("value"))
+                for r in rows.get("data", [])}
 
     def hashtag_top_media(self, hashtag: str, limit: int = 15) -> dict:
         """Top posts for a hashtag. Instagram allows 30 unique hashtags per 7 days per account."""
@@ -143,3 +151,13 @@ class InstagramClient:
             if p.get("caption"):
                 p["caption"] = p["caption"][:400]
         return {"hashtag": tag, "posts": media}
+
+
+def mark_outliers(posts: list[dict], factor: float = 2.0) -> None:
+    """Flag posts whose engagement is >= factor x the account's median (the 'viral' ones)."""
+    values = [p.get("engagement", 0) for p in posts]
+    median = statistics.median(values) if values else 0
+    for p in posts:
+        ratio = round(p.get("engagement", 0) / median, 1) if median else 0
+        p["times_median"] = ratio
+        p["is_outlier"] = bool(median) and ratio >= factor

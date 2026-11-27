@@ -20,13 +20,15 @@ from .ai import AIError, ContentAI
 from .config import load_settings
 from .db import Database
 from .instagram import InstagramClient, InstagramError
-from .services import ServiceError, Services
+from .services import NURSERY_PRESET, ServiceError, Services
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
+# httpx logs full request URLs at INFO, and Graph API URLs carry the access token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE = Path(__file__).parent
-BRAND_FIELDS = ["brand_name", "niche", "audience", "tone", "language", "region"]
+BRAND_FIELDS = ["brand_name", "niche", "audience", "tone", "language", "region", "pillars", "goal", "contact"]
 USER_ERRORS = (AIError, ServiceError, InstagramError)
 
 
@@ -47,6 +49,9 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         if start_scheduler:
             scheduler.add_job(svc.publish_due, "interval", seconds=60, id="publish_due",
                               max_instances=1, coalesce=True)
+            if not svc.settings.dry_run:
+                scheduler.add_job(svc.sync_insights, "interval", hours=6, id="sync_insights",
+                                  max_instances=1, coalesce=True)
             scheduler.start()
             log.info("Scheduler started (dry_run=%s, auto_approve=%s)", svc.settings.dry_run,
                      svc.settings.auto_approve)
@@ -86,15 +91,16 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
 
     @app.get("/settings")
     def settings_page(request: Request):
-        brand = {k: svc.db.get_setting(k) for k in BRAND_FIELDS}
-        brand["language"] = brand["language"] or "Egyptian Arabic"
-        return render(request, "settings.html", brand=brand)
+        saved = svc.db.get_setting("brand_saved") == "1"
+        brand = {k: svc.db.get_setting(k) or ("" if saved else NURSERY_PRESET.get(k, "")) for k in BRAND_FIELDS}
+        return render(request, "settings.html", brand=brand, saved=saved)
 
     @app.post("/settings")
     async def save_settings(request: Request):
         form = await request.form()
         for k in BRAND_FIELDS:
             svc.db.set_setting(k, str(form.get(k, "")).strip())
+        svc.db.set_setting("brand_saved", "1")
         return back("/settings", msg="اتحفظ ✓")
 
     # ------------------------------------------------------------ media
@@ -104,11 +110,11 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         return render(request, "media.html", images=svc.images(), audios=svc.audios())
 
     @app.post("/media")
-    def upload_media(files: list[UploadFile] = File(...)):
+    def upload_media(files: list[UploadFile] = File(...), consent: str = Form("")):
         added, errors = 0, []
         for f in files:
             try:
-                svc.add_media(f.filename or "upload", f.file.read())
+                svc.add_media(f.filename or "upload", f.file.read(), consent=bool(consent))
                 added += 1
             except USER_ERRORS as e:
                 errors.append(str(e))
@@ -122,9 +128,9 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         return back("/media", msg="اتحلل تاني")
 
     @app.post("/media/{media_id}/edit")
-    def edit_media(media_id: int, description: str = Form(...), tags: str = Form("")):
+    def edit_media(media_id: int, description: str = Form(...), tags: str = Form(""), consent: str = Form("")):
         svc.db.update("media", media_id, description=description.strip(),
-                      tags=[t.strip() for t in tags.split(",") if t.strip()])
+                      tags=[t.strip() for t in tags.split(",") if t.strip()], consent=int(bool(consent)))
         return back("/media", msg="اتحفظ ✓")
 
     @app.post("/media/{media_id}/delete")
@@ -194,6 +200,14 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
             except ServiceError as e:
                 return back(f"/posts/{post_id}", err=str(e))
         return back(f"/posts/{post_id}", msg="اتحفظ ✓" + (" والريل اتعمل تاني" if rerender else ""))
+
+    @app.post("/posts/{post_id}/hook/{index}")
+    def use_hook(post_id: int, index: int):
+        try:
+            svc.use_hook(post_id, index)
+        except ServiceError as e:
+            return back(f"/posts/{post_id}", err=str(e))
+        return back(f"/posts/{post_id}", msg="الـ hook اتغير ✓")
 
     @app.post("/posts/{post_id}/approve")
     def approve_post(post_id: int, scheduled_at: str = Form(""), tz_offset: int | None = Form(None)):

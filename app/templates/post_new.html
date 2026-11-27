@@ -15,7 +15,7 @@
   <input type="datetime-local" name="scheduled_at"><input type="hidden" name="tz_offset">
   <label>تختاري صور معينة؟ (لو مختارتيش، Claude هيختار الأنسب من المكتبة)</label>
   <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(110px,1fr))">
-  {% for m in images %}
+  {% for m in images if not m.children_visible or m.consent %}
     <label class="pick" title="{{ m.description }}"><input type="checkbox" name="media_ids" value="{{ m.id }}"><img class="thumb" src="/files/{{ m.filename }}" alt=""></label>
   {% else %}<p class="muted">ارفعي صور الأول من <a href="/media">المكتبة</a>.</p>{% endfor %}
   </div>

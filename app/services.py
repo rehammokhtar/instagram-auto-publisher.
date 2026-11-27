@@ -20,6 +20,21 @@ log = logging.getLogger(__name__)
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav"}
 MAX_IMAGE_SIDE = 2160
+QUALITY_THRESHOLD = 7.5   # average score (1-10) a post needs to pass the quality gate
+MAX_REWRITES = 1          # extra generations when a post fails the gate
+
+# Starting point for a kids' nursery; shown pre-filled on the brand page until the user saves their own.
+NURSERY_PRESET = {
+    "niche": "حضانة أطفال (من سنة لـ 4 سنين): تعليم باللعب، أنشطة حسية، مونتيسوري، تغذية صحية، أمان ونظافة.",
+    "audience": "أمهات وآباء شغالين عندهم أطفال من 1 لـ 4 سنين في نفس المنطقة، بيدوروا على مكان آمن "
+                "وبيتعلم فيه الطفل، وبيحبوا نصايح التربية والأنشطة اللي تتعمل في البيت.",
+    "tone": "دافي، مطمّن، خبير بس بسيط، خفيف الدم من غير مبالغة",
+    "language": "Egyptian Arabic",
+    "pillars": "1) نصايح تربية وتنمية مهارات الطفل حسب السن\n2) أنشطة سهلة تتعمل في البيت\n"
+               "3) يوم في الحضانة / كواليس (من غير وشوش أطفال بدون موافقة)\n4) أسئلة الأهالي الشائعة "
+               "(التأقلم، الأكل، النوم، الكلام)\n5) آراء الأهالي ونتايج حقيقية\n6) التسجيل والعروض",
+    "goal": "استفسارات تسجيل على الواتساب/الـ DM، وزيادة المتابعين من المنطقة",
+}
 
 
 class ServiceError(RuntimeError):
@@ -42,13 +57,16 @@ class Services:
             "Target audience": self.db.get_setting("audience"),
             "Tone of voice": self.db.get_setting("tone"),
             "Language for captions": self.db.get_setting("language", "Egyptian Arabic"),
-            "Region": self.db.get_setting("region"),
+            "Region / location": self.db.get_setting("region"),
+            "Content pillars": self.db.get_setting("pillars"),
+            "Business goal": self.db.get_setting("goal"),
+            "Contact for CTA": self.db.get_setting("contact"),
         }
         return "\n".join(f"{k}: {v}" for k, v in fields.items() if v)
 
     # ------------------------------------------------------------ media
 
-    def add_media(self, original_name: str, data: bytes) -> int:
+    def add_media(self, original_name: str, data: bytes, consent: bool = False) -> int:
         ext = Path(original_name).suffix.lower()
         if ext in AUDIO_EXT:
             filename = f"{uuid.uuid4().hex}{ext}"
@@ -74,7 +92,7 @@ class Services:
             tmp.unlink(missing_ok=True)
 
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="image",
-                                  description="", tags=[], created_at=now_iso())
+                                  description="", tags=[], consent=int(consent), created_at=now_iso())
         self.describe_media(media_id)
         return media_id
 
@@ -88,7 +106,13 @@ class Services:
             self.db.update("media", media_id, description=f"(analysis failed: {e})")
             return
         self.db.update("media", media_id, description=f"{analysis.description} Best for: {analysis.best_use}",
-                       tags=analysis.tags)
+                       tags=analysis.tags, children_visible=int(analysis.children_faces_visible))
+
+    def usable_images(self) -> list[dict]:
+        """Images Claude may use: analysed, and no recognisable child without parental consent."""
+        return [m for m in self.images()
+                if m["description"] and not m["description"].startswith("(analysis")
+                and (not m.get("children_visible") or m.get("consent"))]
 
     def images(self) -> list[dict]:
         return self.db.query("SELECT * FROM media WHERE kind = 'image' ORDER BY id DESC")
@@ -103,26 +127,98 @@ class Services:
                     tz_offset: int | None = None) -> int:
         if post_type not in {"image", "carousel", "reel"}:
             raise ServiceError("Unknown post type")
-        library = [m for m in self.images() if m["description"] and not m["description"].startswith("(analysis")]
+        library = self.usable_images()
         if not library:
-            raise ServiceError("Upload some images first (and wait for them to be analysed)")
+            raise ServiceError("ارفعي صور الأول. الصور اللي فيها وشوش أطفال لازم يتعلم عليها إن فيه موافقة ولي الأمر")
         trends = self.db.latest_report("trends")
-        draft = self.ai.generate_post(
-            brief, post_type, self.brand_profile(), library,
+        competitors = self.db.latest_report("competitors")
+        brand = self.brand_profile()
+        kwargs = dict(
             trends=trends["data"] if trends else None, preferred_media_ids=media_ids or None,
+            performance_notes=self.performance_notes(),
+            viral_formulas=competitors["data"].get("viral_breakdowns") if competitors else None,
         )
+        # Quality gate: generate, have a strict reviewer score it, rewrite with its fixes if it is weak.
+        best = None
+        feedback = None
+        for _ in range(MAX_REWRITES + 1):
+            draft = self.ai.generate_post(brief, post_type, brand, library, feedback=feedback, **kwargs)
+            review = self.ai.review_post(draft, post_type, brand)
+            if best is None or review.average > best[1].average:
+                best = (draft, review)
+            if review.average >= QUALITY_THRESHOLD:
+                break
+            feedback = review.fixes
+        draft, review = best
+        quality = {**review.model_dump(), "average": review.average, "passed": review.average >= QUALITY_THRESHOLD}
         post_id = self.db.insert(
             "posts", post_type=post_type, brief=brief, caption=draft.caption, hashtags=draft.hashtags,
             media_ids=draft.media_ids, reel_scenes=[s.model_dump() for s in draft.reel_scenes],
+            hook_options=draft.hook_options, quality=quality,
             audio_id=audio_id, status="draft",
             scheduled_at=normalize_time(scheduled_at, tz_offset) if scheduled_at else None,
             created_at=now_iso(),
         )
         if post_type == "reel":
             self.render_reel(post_id)
-        if self.settings.auto_approve:
+        # Auto-approve only posts that passed the quality gate; weak ones wait for a human.
+        if self.settings.auto_approve and quality["passed"]:
             self.approve(post_id, scheduled_at, tz_offset)
         return post_id
+
+    def use_hook(self, post_id: int, index: int) -> None:
+        """Replace the caption's first line with one of the alternative hooks."""
+        post = self.db.get("posts", post_id)
+        hooks = post.get("hook_options") or []
+        if not 0 <= index < len(hooks):
+            raise ServiceError("Hook not found")
+        lines = post["caption"].split("\n", 1)
+        rest = lines[1] if len(lines) > 1 else ""
+        self.db.update("posts", post_id, caption=f"{hooks[index]}\n{rest}".strip())
+        if post["post_type"] == "reel" and post["reel_scenes"]:
+            scenes = post["reel_scenes"]
+            scenes[0]["text"] = hooks[index]
+            self.db.update("posts", post_id, reel_scenes=scenes)
+            self.render_reel(post_id)
+
+    # ------------------------------------------------------------ learning loop
+
+    def sync_insights(self) -> int:
+        """Fetch reach/saves/shares for our published posts (runs every few hours)."""
+        posts = self.db.query(
+            "SELECT * FROM posts WHERE status = 'published' AND ig_media_id NOT LIKE 'dryrun-%' "
+            "ORDER BY id DESC LIMIT 50")
+        updated = 0
+        for post in posts:
+            try:
+                insights = self.ig.media_insights(post["ig_media_id"])
+            except InstagramError as e:
+                log.warning("Insights for post %s failed: %s", post["id"], e)
+                continue
+            self.db.update("posts", post["id"], insights=insights, insights_at=now_iso())
+            updated += 1
+        return updated
+
+    def performance_notes(self) -> str:
+        """Short summary of our best and worst posts by saves+shares per reach."""
+        rows = [p for p in self.db.query("SELECT * FROM posts WHERE insights IS NOT NULL") if p["insights"]]
+        if len(rows) < 3:
+            return ""
+
+        def score(p: dict) -> float:
+            i = p["insights"]
+            reach = i.get("reach") or 0
+            return ((i.get("saved") or 0) + 2 * (i.get("shares") or 0)) / reach if reach else 0
+
+        rows.sort(key=score, reverse=True)
+
+        def line(p: dict) -> str:
+            i = p["insights"]
+            return (f"- [{p['post_type']}] reach {i.get('reach')}, saves {i.get('saved')}, shares {i.get('shares')}: "
+                    f"{p['caption'].splitlines()[0][:120]}")
+
+        return "Best:\n" + "\n".join(line(p) for p in rows[:3]) + "\nWorst:\n" + "\n".join(
+            line(p) for p in rows[-2:])
 
     def render_reel(self, post_id: int) -> str:
         post = self.db.get("posts", post_id)

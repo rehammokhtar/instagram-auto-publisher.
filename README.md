@@ -11,6 +11,20 @@ A web app that plans, writes, builds and **auto-publishes** Instagram posts with
 | **Competitor analysis** | Pulls public profile data and recent posts of competitor Business/Creator accounts (Business Discovery API). Claude reports what works for them, their gaps, and post ideas. |
 | **Trends** | Claude web search, top posts for your hashtags, and the latest competitor insights become trend picks, hashtags and post ideas. The latest trends are automatically fed into new posts. |
 
+**Built for viral, high-value content** (preset for a kids' nursery; editable on the Brand page):
+
+- **Viral breakdowns:** finds competitor posts that got at least 2× their account's median engagement, then
+  explains the hook, structure and emotion behind each one and how to adapt that formula without copying.
+- **Hook Lab:** every post comes with 10 alternative hooks. Swap one in with a click; for reels this also
+  re-renders the video.
+- **Quality gate:** a strict reviewer scores each post 1-10 on hook, value, save/share potential, clarity and
+  CTA. If the average is below 7.5, the post is rewritten once using the reviewer's fixes, and the
+  higher-scoring version is kept. Posts that still score below 7.5 are never auto-approved.
+- **Child privacy:** Claude flags images where a child's face can be recognised. Those images are never used
+  in a post until you mark that you have parental consent.
+- **Learning loop:** every 6 hours the app pulls reach, saves and shares for your published posts. New posts
+  are generated knowing which of your posts worked best and worst.
+
 Every post idea has a **"create this post"** button that opens the studio pre-filled with that idea.
 
 ## Quick start

@@ -21,6 +21,20 @@
   <p>{{ r.summary }}</p>
   <h2>الفرص</h2><ul class="tight">{% for o in r.opportunities %}<li>{{ o }}</li>{% endfor %}</ul>
 </div>
+{% if r.viral_breakdowns %}
+<div class="card"><h2>🔥 البوستات اللي كسّرت الدنيا، ونطبقها إزاي</h2>
+{% for v in r.viral_breakdowns %}
+  <div class="idea">
+    <b>@{{ v.username }}</b> <span class="badge failed">{{ v.times_median }}× المعتاد</span>
+    <a class="small" href="{{ v.permalink }}" target="_blank" rel="noopener">شوفي البوست ↗</a>
+    <div class="small"><b>Hook:</b> {{ v.hook }}</div>
+    <div class="small"><b>الهيكل:</b> {{ v.structure }} · <b>الإحساس:</b> {{ v.emotion }}</div>
+    <div class="small"><b>ليه نجح:</b> {{ v.why_it_worked }}</div>
+    <div class="small"><b>نطبقه إزاي:</b> {{ v.how_we_adapt }}</div>
+    <a class="btn small" style="margin-top:6px" href="/posts/new?post_type=reel&brief={{ ('بنفس تركيبة: ' ~ v.structure ~ ' — ' ~ v.how_we_adapt)|urlencode }}">اعملي بوست بالتركيبة دي ✨</a>
+  </div>
+{% endfor %}</div>
+{% endif %}
 <div class="grid">{% for a in r.accounts %}
   <div class="card" style="margin:0"><b>@{{ a.username }}</b>
     <div class="small">📅 {{ a.posting_frequency }}</div>

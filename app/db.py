@@ -53,7 +53,15 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 """
 
-JSON_FIELDS = {"tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes"}
+JSON_FIELDS = {"tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
+               "insights"}
+
+# Columns added after the first release; created on startup if an older database is missing them.
+MIGRATIONS = {
+    "media": {"children_visible": "INTEGER DEFAULT 0", "consent": "INTEGER DEFAULT 0"},
+    "posts": {"quality": "TEXT", "hook_options": "TEXT DEFAULT '[]'", "insights": "TEXT",
+              "insights_at": "TEXT"},
+}
 
 
 def now_iso() -> str:
@@ -65,6 +73,11 @@ class Database:
         self.path = path
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            for table, columns in MIGRATIONS.items():
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                for name, ddl in columns.items():
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

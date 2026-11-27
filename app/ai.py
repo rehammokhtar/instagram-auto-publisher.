@@ -32,6 +32,9 @@ class ImageAnalysis(BaseModel):
     description: str = Field(description="One or two sentences: what is in the image, in the brand's language")
     tags: list[str] = Field(description="5-10 short keywords (subject, colours, mood, setting)")
     best_use: str = Field(description="Which kind of post/scene this image suits best")
+    children_faces_visible: bool = Field(
+        description="True if any child's face is visible and recognisable (not from behind, blurred or cropped)"
+    )
 
 
 class ReelScene(BaseModel):
@@ -41,11 +44,38 @@ class ReelScene(BaseModel):
 
 
 class PostDraft(BaseModel):
-    caption: str = Field(description="Full Instagram caption with a strong first-line hook and a call to action")
+    hook_options: list[str] = Field(description="10 different scroll-stopping hooks (first line), varied styles")
+    chosen_hook: str = Field(description="The strongest of the 10 hooks; the caption must start with it")
+    caption: str = Field(description="Full Instagram caption: starts with chosen_hook, delivers real value, ends with a CTA")
     hashtags: list[str] = Field(description="8-15 relevant hashtags without the # sign")
     media_ids: list[int] = Field(description="Image ids from the library to use, in order (image: 1, carousel: 2-10)")
     reel_scenes: list[ReelScene] = Field(description="Only for reels: 3-8 scenes in order; empty otherwise")
     reasoning: str = Field(description="One sentence on why these images and this angle were chosen")
+
+
+class QualityReview(BaseModel):
+    hook: int = Field(description="1-10: would a busy parent stop scrolling in the first 2 seconds?")
+    value: int = Field(description="1-10: does it teach, solve or make the viewer feel something real?")
+    shareability: int = Field(description="1-10: would they save it or send it to another parent?")
+    clarity: int = Field(description="1-10: one clear idea, easy to read, images match the text")
+    cta: int = Field(description="1-10: clear, natural next step that fits the goal")
+    fixes: list[str] = Field(description="Concrete changes that would raise the weakest scores")
+    verdict: str = Field(description="One sentence summary")
+
+    @property
+    def average(self) -> float:
+        return round((self.hook + self.value + self.shareability + self.clarity + self.cta) / 5, 1)
+
+
+class ViralBreakdown(BaseModel):
+    username: str
+    permalink: str
+    times_median: float = Field(description="Engagement of this post divided by the account's median")
+    hook: str = Field(description="The hook/opening it used")
+    structure: str = Field(description="How the content was structured")
+    emotion: str = Field(description="The main emotion or trigger it used")
+    why_it_worked: str
+    how_we_adapt: str = Field(description="How our brand can use the same formula, without copying")
 
 
 class AccountInsight(BaseModel):
@@ -68,6 +98,7 @@ class CompetitorReport(BaseModel):
     summary: str
     accounts: list[AccountInsight]
     opportunities: list[str] = Field(description="Gaps the brand can win")
+    viral_breakdowns: list[ViralBreakdown] = Field(description="One per post flagged as an outlier, best first")
     post_ideas: list[PostIdea]
 
 
@@ -134,7 +165,8 @@ class ContentAI:
             ],
             system=(
                 "You catalogue images for an Instagram content team. Be concrete and visual so a writer "
-                "who cannot see the image can pick it for the right post."
+                "who cannot see the image can pick it for the right post. Flag recognisable children's "
+                "faces carefully: they need parental consent before publishing."
             ),
             effort="low",
         )
@@ -149,6 +181,9 @@ class ContentAI:
         library: list[dict],
         trends: dict | None = None,
         preferred_media_ids: list[int] | None = None,
+        performance_notes: str = "",
+        viral_formulas: list[dict] | None = None,
+        feedback: list[str] | None = None,
     ) -> PostDraft:
         catalog = "\n".join(
             f"- id={m['id']}: {m['description']} (tags: {', '.join(m.get('tags') or [])})" for m in library
@@ -158,6 +193,15 @@ class ContentAI:
             trend_txt = "\n\nCurrent trends and hashtags:\n" + json.dumps(
                 {"trends": trends.get("trends"), "hashtags": trends.get("hashtags_to_use")}, ensure_ascii=False
             )
+        extra = ""
+        if performance_notes:
+            extra += f"\n\nWhat performed best/worst on OUR account (learn from it):\n{performance_notes}"
+        if viral_formulas:
+            extra += "\n\nViral formulas found in competitors' outlier posts (adapt, never copy):\n" + json.dumps(
+                [{k: v.get(k) for k in ("hook", "structure", "emotion", "how_we_adapt")} for v in viral_formulas[:5]],
+                ensure_ascii=False)
+        if feedback:
+            extra += "\n\nA reviewer rejected the previous version. Fix these:\n- " + "\n- ".join(feedback)
         preferred = ""
         if preferred_media_ids:
             preferred = f"\n\nThe user picked these image ids, use them: {preferred_media_ids}"
@@ -170,18 +214,36 @@ class ContentAI:
         prompt = (
             f"Brand profile:\n{brand}\n\nPost type: {post_type}\nBrief: {brief}\n\n"
             f"Media library (only use these ids, and only images whose content truly fits the scene):\n{catalog}"
-            f"{trend_txt}{preferred}\n\nRules: {rules}"
+            f"{trend_txt}{extra}{preferred}\n\nRules: {rules}"
         )
         draft = self._parse(
             PostDraft,
             prompt,
             system=(
-                "You are a senior Instagram content strategist. Write in the brand's language and tone. "
+                "You are a senior Instagram content strategist known for viral, high-value content. "
+                "Write in the brand's language and tone. Value first: every post must teach something, solve "
+                "a real problem or create a genuine emotion, so people save and share it. Hooks: specific, "
+                "curiosity or tension in under 10 words, no clickbait the post doesn't deliver. For reels, the "
+                "first scene is the hook, then a fast pace, and the last scene is the payoff + CTA. "
                 "Match each image to the text it appears with: never pair an image with a message its "
                 "content doesn't support."
             ),
+            effort="high",
         )
         return self._validate_media(draft, post_type, {m["id"] for m in library})
+
+    def review_post(self, draft: PostDraft, post_type: str, brand: str) -> QualityReview:
+        content = {"type": post_type, "caption": draft.caption, "hashtags": draft.hashtags,
+                   "reel_scenes": [s.text for s in draft.reel_scenes]}
+        return self._parse(
+            QualityReview,
+            f"Brand profile:\n{brand}\n\nPost to review:\n{json.dumps(content, ensure_ascii=False)}",
+            system=(
+                "You are a tough Instagram editor. Score as the target audience would react while scrolling "
+                "quickly and tired. Be strict: 9-10 is rare and means genuinely viral-worthy. Generic advice, "
+                "weak hooks or no clear value must score low."
+            ),
+        )
 
     @staticmethod
     def _validate_media(draft: PostDraft, post_type: str, valid_ids: set[int]) -> PostDraft:
@@ -207,10 +269,12 @@ class ContentAI:
         return self._parse(
             CompetitorReport,
             f"Brand profile:\n{brand}\n\nCompetitor data from the Instagram API "
-            f"(recent posts with likes/comments):\n{json.dumps(snapshots, ensure_ascii=False)[:150_000]}",
+            f"(recent posts with likes/comments; posts with is_outlier=true performed at least 2x their account's "
+            f"median):\n{json.dumps(snapshots, ensure_ascii=False)[:150_000]}",
             system=(
                 "You are an Instagram competitive analyst. Base every claim on the numbers given "
-                "(engagement per format, topics of top posts, posting cadence). Ideas must fit the brand."
+                "(engagement per format, topics of top posts, posting cadence). Break down every outlier post "
+                "into a reusable formula. Ideas must fit the brand."
             ),
             effort="high",
         )

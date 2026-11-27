@@ -8,10 +8,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.ai import (AccountInsight, CompetitorReport, ContentAI, ImageAnalysis, PostDraft, PostIdea,
-                    ReelScene, Trend, TrendReport)
+                    QualityReview, ReelScene, Trend, TrendReport, ViralBreakdown)
 from app.config import Settings
 from app.db import Database
-from app.instagram import InstagramClient, InstagramError
+from app.instagram import InstagramClient, InstagramError, mark_outliers
 from app.main import create_app
 from app.services import Services, normalize_time
 
@@ -19,27 +19,45 @@ from app.services import Services, normalize_time
 class FakeAI(ContentAI):
     """Stands in for Claude so tests are free and deterministic."""
 
-    def __init__(self):
+    def __init__(self, scores=(9,)):
         super().__init__(client=object())
         self.last_library = None
+        self.children = False
+        self.scores = list(scores)   # one review score per generation
+        self.feedback_seen = []
+        self.generations = 0
 
     def analyze_image(self, path, brand):
-        return ImageAnalysis(description=f"photo {path.name[:6]}", tags=["red", "bag"], best_use="product shot")
+        return ImageAnalysis(description=f"photo {path.name[:6]}", tags=["red", "bag"], best_use="product shot",
+                             children_faces_visible=self.children)
 
-    def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None):
+    def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None,
+                      performance_notes="", viral_formulas=None, feedback=None):
         self.last_library = library
+        self.feedback_seen.append(feedback)
+        self.generations += 1
         ids = [m["id"] for m in library]
         draft = PostDraft(
-            caption=f"Hook! {brief}", hashtags=["#style", "fashion eg"], media_ids=ids + [999],
+            hook_options=[f"hook {n}" for n in range(10)], chosen_hook="Hook!",
+            caption=f"Hook! {brief}\nbody v{self.generations}", hashtags=["#style", "fashion eg"],
+            media_ids=ids + [999],
             reel_scenes=[ReelScene(media_id=i, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
             + [ReelScene(media_id=999, text="bad", seconds=2)],
             reasoning="test",
         )
         return self._validate_media(draft, post_type, set(ids))
 
+    def review_post(self, draft, post_type, brand):
+        n = self.scores.pop(0) if len(self.scores) > 1 else self.scores[0]
+        return QualityReview(hook=n, value=n, shareability=n, clarity=n, cta=n, fixes=[f"fix for {n}"],
+                             verdict="v")
+
     def analyze_competitors(self, snapshots, brand):
         return CompetitorReport(
             summary="ok", opportunities=["reels"],
+            viral_breakdowns=[ViralBreakdown(username="rival", permalink="https://ig/p/1", times_median=3,
+                                             hook="h", structure="s", emotion="e", why_it_worked="w",
+                                             how_we_adapt="a")],
             accounts=[AccountInsight(username=s["username"], content_themes=["a"], best_formats=["reel"],
                                      posting_frequency="daily", what_works=["x"], weaknesses=["y"])
                       for s in snapshots],
@@ -71,6 +89,11 @@ class GraphMock:
             return httpx.Response(200, json={"id": f"C{len(self.calls)}"})
         if path.startswith("C"):
             return httpx.Response(200, json={"status_code": "FINISHED"})
+        if path.endswith("/insights"):
+            return httpx.Response(200, json={"data": [
+                {"name": "reach", "values": [{"value": 1000}]}, {"name": "saved", "values": [{"value": 40}]},
+                {"name": "shares", "values": [{"value": 12}]},
+                {"name": "total_interactions", "values": [{"value": 150}]}]})
         if "business_discovery" in params.get("fields", ""):
             if "ghost" in params["fields"]:
                 return httpx.Response(400, json={"error": {"message": "not a business account"}})
@@ -250,3 +273,92 @@ def test_web_ui_end_to_end(env):
     assert svc.db.get("posts", pid)["scheduled_at"] == "2026-12-01T18:00:00+00:00"
     for page in ("/media", "/settings", "/trends", "/competitors", "/posts/new"):
         assert client.get(page).status_code == 200, page
+
+
+def test_child_faces_need_consent(env):
+    svc, _ = env
+    svc.ai.children = True
+    no_consent = svc.add_media("kid.png", make_image())
+    with_consent = svc.add_media("kid2.png", make_image("blue"), consent=True)
+    assert svc.db.get("media", no_consent)["children_visible"] == 1
+    assert [m["id"] for m in svc.usable_images()] == [with_consent]
+    svc.create_post("x", "image")
+    assert [m["id"] for m in svc.ai.last_library] == [with_consent]
+
+
+def test_only_children_without_consent_blocks_generation(env):
+    svc, _ = env
+    svc.ai.children = True
+    svc.add_media("kid.png", make_image())
+    with pytest.raises(Exception, match="موافقة"):
+        svc.create_post("x", "image")
+
+
+def test_quality_gate_rewrites_weak_post_with_feedback(env):
+    svc, _ = env
+    svc.ai.scores = [5, 8]
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    post = svc.db.get("posts", pid)
+    assert svc.ai.generations == 2
+    assert svc.ai.feedback_seen == [None, ["fix for 5"]]
+    assert post["quality"]["average"] == 8 and post["quality"]["passed"]
+    assert post["caption"].endswith("v2") and len(post["hook_options"]) == 10
+
+
+def test_quality_gate_keeps_best_and_blocks_auto_approve(env):
+    svc, _ = env
+    svc.settings.auto_approve = True
+    svc.ai.scores = [6, 4]
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    post = svc.db.get("posts", pid)
+    assert post["quality"]["average"] == 6 and not post["quality"]["passed"]
+    assert post["caption"].endswith("v1")
+    assert post["status"] == "draft"  # weak posts wait for a human
+
+
+def test_use_hook_replaces_first_line(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    svc.use_hook(pid, 3)
+    assert svc.db.get("posts", pid)["caption"].splitlines() == ["hook 3", "body v1"]
+
+
+def test_mark_outliers():
+    posts = [{"engagement": e} for e in (10, 12, 11, 50)]
+    mark_outliers(posts)
+    assert [p["is_outlier"] for p in posts] == [False, False, False, True]
+    assert posts[3]["times_median"] == 4.3
+
+
+def test_insights_sync_feeds_performance_notes(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    for _ in range(3):
+        pid = svc.create_post("x", "image")
+        svc.approve(pid, None)
+        svc.publish(pid)
+    assert svc.sync_insights() == 3
+    assert svc.db.get("posts", pid)["insights"]["saved"] == 40
+    assert "saves 40" in svc.performance_notes()
+
+
+def test_competitor_report_includes_viral_breakdowns(env):
+    svc, _ = env
+    svc.db.insert("competitors", username="rival")
+    report = svc.analyze_competitors()
+    assert report["viral_breakdowns"][0]["times_median"] == 3
+
+
+def test_migration_adds_columns_to_old_database(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, filename TEXT, original_name TEXT, kind TEXT,"
+                 " description TEXT, tags TEXT, created_at TEXT)")
+    conn.commit(); conn.close()
+    db = Database(path)
+    cols = {r["name"] for r in db.query("PRAGMA table_info(media)")}
+    assert {"children_visible", "consent"} <= cols

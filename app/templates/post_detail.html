@@ -16,6 +16,32 @@
   <p class="muted small">الطلب: {{ post.brief }}</p>
 </div>
 
+{% if post.quality %}{% set q = post.quality %}
+<div class="card">
+  <h2>تقييم الجودة: {{ q.average }}/10 {{ "✅" if q.passed else "⚠️ أقل من المطلوب، راجعيه قبل النشر" }}</h2>
+  <div class="row small">
+    <span class="badge">Hook {{ q.hook }}</span><span class="badge">القيمة {{ q.value }}</span>
+    <span class="badge">Save/Share {{ q.shareability }}</span><span class="badge">الوضوح {{ q.clarity }}</span><span class="badge">CTA {{ q.cta }}</span>
+  </div>
+  <p class="small">{{ q.verdict }}</p>
+  {% if q.fixes %}<details class="small"><summary>اقتراحات التحسين</summary><ul class="tight">{% for f in q.fixes %}<li>{{ f }}</li>{% endfor %}</ul></details>{% endif %}
+</div>
+{% endif %}
+{% if post.hook_options and post.status != "published" %}
+<div class="card">
+  <h2>🎣 Hook Lab: جربي hook تاني</h2>
+  {% for h in post.hook_options %}
+  <form method="post" action="/posts/{{ post.id }}/hook/{{ loop.index0 }}" class="row small" style="margin:4px 0" data-slow="...">
+    <button class="ghost small">استخدميه</button><span>{{ h }}</span>
+  </form>
+  {% endfor %}
+</div>
+{% endif %}
+{% if post.insights %}
+<div class="card small"><b>📊 الأداء:</b>
+  Reach {{ post.insights.reach }} · Saves {{ post.insights.saved }} · Shares {{ post.insights.shares }} · Interactions {{ post.insights.total_interactions }}
+</div>
+{% endif %}
 <form class="card" method="post" action="/posts/{{ post.id }}/edit" data-slow="بيتحفظ...">
   <h2>تعديل</h2>
   <label>الكابشن</label><textarea name="caption" style="min-height:180px">{{ post.caption }}</textarea>
