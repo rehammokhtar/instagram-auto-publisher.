@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 try:  # iPhone photos are HEIC
     from pillow_heif import register_heif_opener
@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover
 from .ai import AIError, ContentAI
 from .config import Settings
 from .db import Database, now_iso
+from .generate import GenerationError, MediaGenerator
 from .instagram import InstagramClient, InstagramError
 from .reels import VIDEO_EXT, ReelError, Scene, build_reel, extract_frames, probe_duration
 from .sources import DriveSource, FolderSource, MediaSource, SourceError, service_account_token_provider
@@ -30,6 +31,8 @@ log = logging.getLogger(__name__)
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav"}
 MAX_IMAGE_SIDE = 2160
+FEED_SIZE = (1080, 1350)  # 4:5, Instagram's tallest feed format (taller photos are rejected)
+AI_DISCLOSURE = "✨ بعض الصور أو الفيديوهات في البوست ده معمولة بالذكاء الاصطناعي."
 QUALITY_THRESHOLD = 7.5   # average score (1-10) a post needs to pass the quality gate
 MAX_REWRITES = 1          # extra generations when a post fails the gate
 
@@ -52,11 +55,13 @@ class ServiceError(RuntimeError):
 
 
 class Services:
-    def __init__(self, settings: Settings, db: Database, ai: ContentAI, ig: InstagramClient):
+    def __init__(self, settings: Settings, db: Database, ai: ContentAI, ig: InstagramClient,
+                 generator: MediaGenerator | None = None):
         self.settings = settings
         self.db = db
         self.ai = ai
         self.ig = ig
+        self.generator = generator
 
     # ------------------------------------------------------------ brand
 
@@ -77,11 +82,12 @@ class Services:
     # ------------------------------------------------------------ media
 
     def add_media(self, original_name: str, data: bytes, consent: bool = False,
-                  source: str = "upload", source_key: str | None = None) -> int:
+                  source: str = "upload", source_key: str | None = None, description: str | None = None) -> int:
+        """Import a file. With `description`, Claude's analysis is skipped (used for generated media)."""
         ext = Path(original_name).suffix.lower()
         origin = dict(consent=int(consent), source=source, source_key=source_key)
         if ext in VIDEO_EXT:
-            return self._add_video(original_name, data, ext, origin)
+            return self._add_video(original_name, data, ext, origin, description)
         if ext in AUDIO_EXT:
             filename = f"{uuid.uuid4().hex}{ext}"
             (self.settings.media_dir / filename).write_bytes(data)
@@ -107,10 +113,11 @@ class Services:
 
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="image",
                                   description="", tags=[], created_at=now_iso(), **origin)
-        self.describe_media(media_id)
+        self._describe_or_set(media_id, description)
         return media_id
 
-    def _add_video(self, original_name: str, data: bytes, ext: str, origin: dict) -> int:
+    def _add_video(self, original_name: str, data: bytes, ext: str, origin: dict,
+                   description: str | None = None) -> int:
         filename = f"{uuid.uuid4().hex}{ext}"
         path = self.settings.media_dir / filename
         path.write_bytes(data)
@@ -126,8 +133,14 @@ class Services:
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="video",
                                   description="", tags=[], duration=duration, thumb=thumb,
                                   created_at=now_iso(), **origin)
-        self.describe_media(media_id)
+        self._describe_or_set(media_id, description)
         return media_id
+
+    def _describe_or_set(self, media_id: int, description: str | None) -> None:
+        if description:
+            self.db.update("media", media_id, description=description)
+        else:
+            self.describe_media(media_id)
 
     def describe_media(self, media_id: int) -> None:
         """Ask Claude what's in the image/video so it can be matched to the right post later."""
@@ -213,7 +226,7 @@ class Services:
         m = self.db.get("media", media_id)
         if not m:
             return
-        for name in (m["filename"], m.get("thumb")):
+        for name in (m["filename"], m.get("thumb"), f"{Path(m['filename']).stem}_feed.jpg"):
             if name:
                 (self.settings.media_dir / name).unlink(missing_ok=True)
         self.db.delete("media", media_id)
@@ -225,11 +238,14 @@ class Services:
 
     def create_post(self, brief: str, post_type: str, scheduled_at: str | None = None,
                     media_ids: list[int] | None = None, audio_id: int | None = None,
-                    tz_offset: int | None = None) -> int:
+                    tz_offset: int | None = None, allow_create: bool = True) -> int:
         if post_type not in {"image", "carousel", "reel"}:
             raise ServiceError("Unknown post type")
         library = self.usable_media()
-        if not library:
+        can_create = bool(self.generator) and allow_create
+        max_images = self.settings.max_generated_images if can_create else 0
+        max_videos = self.settings.max_generated_videos if can_create else 0
+        if not library and not max_images:
             raise ServiceError("ارفعي صور الأول. الصور اللي فيها وشوش أطفال لازم يتعلم عليها إن فيه موافقة ولي الأمر")
         trends = self.db.latest_report("trends")
         competitors = self.db.latest_report("competitors")
@@ -238,6 +254,7 @@ class Services:
             trends=trends["data"] if trends else None, preferred_media_ids=media_ids or None,
             performance_notes=self.performance_notes(),
             viral_formulas=competitors["data"].get("viral_breakdowns") if competitors else None,
+            max_new_images=max_images, max_new_videos=max_videos,
         )
         # Quality gate: generate, have a strict reviewer score it, rewrite with its fixes if it is weak.
         best = None
@@ -251,7 +268,10 @@ class Services:
                 break
             feedback = review.fixes
         draft, review = best
-        quality = {**review.model_dump(), "average": review.average, "passed": review.average >= QUALITY_THRESHOLD}
+        # Create visuals only for the draft we keep, so rejected drafts cost nothing extra.
+        generation_errors = self._create_visuals(draft, post_type) if draft.new_visuals else []
+        quality = {**review.model_dump(), "average": review.average, "passed": review.average >= QUALITY_THRESHOLD,
+                   "generation_errors": generation_errors}
         post_id = self.db.insert(
             "posts", post_type=post_type, brief=brief, caption=draft.caption, hashtags=draft.hashtags,
             media_ids=draft.media_ids, reel_scenes=[s.model_dump() for s in draft.reel_scenes],
@@ -266,6 +286,41 @@ class Services:
         if self.settings.auto_approve and quality["passed"]:
             self.approve(post_id, scheduled_at, tz_offset)
         return post_id
+
+    def _create_visuals(self, draft, post_type: str) -> list[str]:
+        """Create each planned visual, add it to the library, and swap its placeholder id for the real one."""
+        real: dict[int, int | None] = {}
+        errors = []
+        for n, visual in enumerate(draft.new_visuals, start=1):
+            try:
+                if visual.kind == "video":
+                    data = self.generator.generate_video(visual.prompt, aspect_ratio="9:16")
+                    name = f"generated_{uuid.uuid4().hex[:6]}.mp4"
+                else:
+                    aspect = "9:16" if post_type == "reel" else "4:5"
+                    data = self.generator.generate_image(visual.prompt, aspect_ratio=aspect)
+                    name = f"generated_{uuid.uuid4().hex[:6]}.png"
+                real[-n] = self.add_media(name, data, consent=True, source="generated",
+                                          description=f"✨ (AI) {visual.purpose} | {visual.prompt}")
+            except (GenerationError, ServiceError) as e:
+                log.warning("Creating visual %s failed: %s", n, e)
+                errors.append(f"{visual.kind}: {e}")
+                real[-n] = None
+        draft.media_ids = [real.get(i, i) for i in draft.media_ids if i > 0 or real.get(i)]
+        scenes = []
+        for scene in draft.reel_scenes:
+            if scene.media_id < 0:
+                if not real.get(scene.media_id):
+                    continue
+                scene.media_id = real[scene.media_id]
+                scene.start = 0.0
+            scenes.append(scene)
+        draft.reel_scenes = scenes
+        if post_type == "reel":
+            draft.media_ids = list(dict.fromkeys(s.media_id for s in scenes))
+        if not draft.media_ids:
+            raise ServiceError("Creating the visuals failed and the library had nothing else: " + " | ".join(errors))
+        return errors
 
     def use_hook(self, post_id: int, index: int) -> None:
         """Replace the caption's first line with one of the alternative hooks."""
@@ -346,9 +401,33 @@ class Services:
         when = normalize_time(scheduled_at, tz_offset) if scheduled_at else now_iso()
         self.db.update("posts", post_id, status="approved", scheduled_at=when, error=None)
 
+    def uses_generated_media(self, post: dict) -> bool:
+        ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
+        if not ids:
+            return False
+        marks = ",".join("?" * len(ids))
+        return bool(self.db.query(f"SELECT id FROM media WHERE source = 'generated' AND id IN ({marks})",
+                                  tuple(ids)))
+
     def full_caption(self, post: dict) -> str:
         tags = " ".join(f"#{h}" for h in post["hashtags"][:30])  # Instagram max: 30 hashtags
-        return f"{post['caption']}\n\n{tags}".strip()[:2200]  # Instagram max caption length
+        caption = post["caption"]
+        if self.uses_generated_media(post):  # be honest with parents about AI visuals
+            caption += f"\n\n{AI_DISCLOSURE}"
+        return f"{caption}\n\n{tags}".strip()[:2200]  # Instagram max caption length
+
+    def feed_version(self, media: dict) -> str:
+        """1080x1350 (4:5) JPEG: the photo fitted inside, with a blurred copy of itself filling the rest."""
+        name = f"{Path(media['filename']).stem}_feed.jpg"
+        out = self.settings.media_dir / name
+        if not out.exists():
+            with Image.open(self.settings.media_dir / media["filename"]) as img:
+                img = img.convert("RGB")
+                bg = ImageOps.fit(img, FEED_SIZE).filter(ImageFilter.GaussianBlur(40))
+                fg = ImageOps.contain(img, FEED_SIZE)
+                bg.paste(fg, ((FEED_SIZE[0] - fg.width) // 2, (FEED_SIZE[1] - fg.height) // 2))
+                bg.save(out, "JPEG", quality=92)
+        return name
 
     def publish(self, post_id: int) -> str:
         """Publish now. The post must be approved (claim prevents double publishing)."""
@@ -362,7 +441,10 @@ class Services:
                 media = self.db.get("media", mid)
                 if not media:
                     raise ServiceError(f"الملف {mid} اتشال من المكتبة (أو من فولدر الموافقات)، فالبوست مينفعش يتنشر")
-                urls.append(self.settings.public_url(media["filename"]))
+                if post["post_type"] != "reel":
+                    urls.append(self.settings.public_url(self.feed_version(media)))
+                else:
+                    urls.append(self.settings.public_url(media["filename"]))
                 stills.append(self.settings.public_url(media.get("thumb") or media["filename"]))
             if post["post_type"] == "image":
                 ig_id = self.ig.publish_image(urls[0], caption)

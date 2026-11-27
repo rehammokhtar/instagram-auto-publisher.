@@ -14,6 +14,8 @@
     </div>
   {% endif %}
   <p class="muted small">الطلب: {{ post.brief }}</p>
+  {% if uses_ai_media %}<p class="small"><span class="badge approved">✨ فيه صور/فيديو معمولين بالذكاء الاصطناعي</span> وده هيتكتب في آخر الكابشن.</p>{% endif %}
+  {% if post.quality and post.quality.generation_errors %}<p class="small" style="color:var(--bad)">⚠️ مقدرش يعمل: {{ post.quality.generation_errors|join(' | ') }}، فكمّل بالموجود.</p>{% endif %}
 </div>
 
 {% if post.quality %}{% set q = post.quality %}

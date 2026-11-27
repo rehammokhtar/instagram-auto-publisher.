@@ -23,7 +23,8 @@
     {% if m.kind == "video" %}<video class="thumb" src="/files/{{ m.filename }}" poster="/files/{{ m.thumb }}" controls preload="none"></video>
     <div class="small muted">🎬 {{ "%.0f"|format(m.duration or 0) }} ثانية</div>
     {% else %}<img class="thumb" src="/files/{{ m.filename }}" alt="">{% endif %}
-    {% if m.source != "upload" %}<div class="badge published" style="margin-top:6px">📁 من فولدر الموافقات</div>{% endif %}
+    {% if m.source == "generated" %}<div class="badge approved" style="margin-top:6px">✨ معمول بالذكاء الاصطناعي</div>
+    {% elif m.source != "upload" %}<div class="badge published" style="margin-top:6px">📁 من فولدر الموافقات</div>{% endif %}
     {% if m.children_visible %}<div class="badge {{ 'published' if m.consent else 'failed' }}" style="margin-top:6px">👶 وشوش أطفال · {{ "فيه موافقة" if m.consent else "مش هتتنشر" }}</div>{% endif %}
     <form method="post" action="/media/{{ m.id }}/edit">
       <label class="small">#{{ m.id }} الوصف</label>

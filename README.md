@@ -76,6 +76,24 @@ Google Drive for Desktop, OneDrive or Syncthing).
 Supported formats: JPG, PNG, WebP, HEIC (iPhone), MP4, MOV, M4V, 3GP, WebM.
 The original sound of video clips is not used; reels get your music track or silence.
 
+## Creating new images and videos
+
+When the library has nothing that fits an idea, the app can **create** the missing visuals. Claude
+decides per post and per reel scene: use a real photo/clip from the library, or create a new one.
+
+- Uses the Google Gemini API (one key from aistudio.google.com): Gemini image models for photos, Veo for
+  vertical video clips. Set `GEMINI_API_KEY`; model names are configurable because Google renames them.
+- Budget per post: `MAX_GENERATED_IMAGES` (default 3) and `MAX_GENERATED_VIDEOS` (default 1; video is
+  the expensive part). Visuals are only created for the final draft, after the quality gate.
+- Honesty rules for a nursery: real library media is preferred for anything about your own place, team
+  and kids. Created visuals never pretend to be real photos of your nursery; children are drawn in a
+  clearly illustrated style. Any post with AI visuals gets a disclosure line at the end of the caption.
+- Created visuals are saved to the library, marked "✨", and can be reused.
+- If creation fails (quota, safety filter), the post continues with library media only.
+
+Photos for feed posts are converted to 1080×1350 (4:5) with a blurred fill, because Instagram rejects
+feed photos taller than 4:5.
+
 ## Workflow
 
 1. **Brand page:** describe your brand, audience, tone and language.

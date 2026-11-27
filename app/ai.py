@@ -37,8 +37,15 @@ class ImageAnalysis(BaseModel):
     )
 
 
+class NewVisual(BaseModel):
+    kind: Literal["image", "video"]
+    prompt: str = Field(description="Detailed English prompt for the image/video model: subject, action, setting, "
+                                    "style, lighting, camera. No text or letters in the visual.")
+    purpose: str = Field(description="Why the library had nothing that fits (one short sentence)")
+
+
 class ReelScene(BaseModel):
-    media_id: int = Field(description="id of an image or video from the media library")
+    media_id: int = Field(description="id of a library image/video, or -1, -2... for new_visuals[0], [1]...")
     start: float = Field(description="Videos: second in the clip where this scene starts (use its best moments). "
                                      "Images: 0")
     text: str = Field(description="Short on-screen text for this scene (max ~8 words, no emojis)")
@@ -60,7 +67,10 @@ class PostDraft(BaseModel):
     chosen_hook: str = Field(description="The strongest of the 10 hooks; the caption must start with it")
     caption: str = Field(description="Full Instagram caption: starts with chosen_hook, delivers real value, ends with a CTA")
     hashtags: list[str] = Field(description="8-15 relevant hashtags without the # sign")
-    media_ids: list[int] = Field(description="Image ids from the library to use, in order (image: 1, carousel: 2-10)")
+    media_ids: list[int] = Field(description="Media to use, in order: library ids, or -1, -2... for new_visuals[0], "
+                                             "[1]... (image: 1, carousel: 2-10)")
+    new_visuals: list[NewVisual] = Field(description="Visuals to create because the library has nothing that "
+                                                     "fits; empty when the library is enough")
     reel_scenes: list[ReelScene] = Field(description="Only for reels: 3-8 scenes in order; empty otherwise")
     reasoning: str = Field(description="One sentence on why these images and this angle were chosen")
 
@@ -215,6 +225,8 @@ class ContentAI:
         performance_notes: str = "",
         viral_formulas: list[dict] | None = None,
         feedback: list[str] | None = None,
+        max_new_images: int = 0,
+        max_new_videos: int = 0,
     ) -> PostDraft:
         def kind(m: dict) -> str:
             return f"video {m.get('duration') or 0:.1f}s" if m.get("kind") == "video" else "image"
@@ -237,6 +249,17 @@ class ContentAI:
                 ensure_ascii=False)
         if feedback:
             extra += "\n\nA reviewer rejected the previous version. Fix these:\n- " + "\n- ".join(feedback)
+        if max_new_images or max_new_videos:
+            extra += (
+                f"\n\nYou may CREATE new visuals (new_visuals) when the library has nothing that fits: up to "
+                f"{max_new_images} images and {max_new_videos} videos (videos are expensive: only when motion "
+                "really matters). Prefer real library media for anything about OUR place, OUR team and OUR "
+                "kids. Created visuals must never pretend to be real photos of our place or of real children "
+                "there: for children use a clearly illustrated style (soft 3D, watercolor, flat illustration), "
+                "or show hands, toys, food, materials and settings without faces. No text inside visuals."
+            )
+        else:
+            extra += "\n\nnew_visuals must be empty: use only library media."
         preferred = ""
         if preferred_media_ids:
             preferred = f"\n\nThe user picked these image ids, use them: {preferred_media_ids}"
@@ -267,7 +290,7 @@ class ContentAI:
             ),
             effort="high",
         )
-        return self._validate_media(draft, post_type, library)
+        return self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
 
     def review_post(self, draft: PostDraft, post_type: str, brand: str) -> QualityReview:
         content = {"type": post_type, "caption": draft.caption, "hashtags": draft.hashtags,
@@ -283,9 +306,30 @@ class ContentAI:
         )
 
     @staticmethod
-    def _validate_media(draft: PostDraft, post_type: str, library: list[dict]) -> PostDraft:
-        """Drop ids Claude invented, keep videos out of photo posts, keep clip cuts inside the clip."""
+    def _validate_media(draft: PostDraft, post_type: str, library: list[dict],
+                        max_new_images: int = 0, max_new_videos: int = 0) -> PostDraft:
+        """Drop ids Claude invented, keep videos out of photo posts, keep clip cuts inside the clip.
+
+        New visuals get placeholder ids -1, -2...; services replaces them once they are created.
+        """
+        # Enforce the creation budget, keeping the first allowed of each kind.
+        kept, budget = [], {"image": max_new_images, "video": max_new_videos if post_type == "reel" else 0}
+        remap = {}
+        for i, v in enumerate(draft.new_visuals):
+            if budget[v.kind] > 0:
+                budget[v.kind] -= 1
+                kept.append(v)
+                remap[-(i + 1)] = -len(kept)
+        draft.new_visuals = kept
+        draft.media_ids = [remap.get(i, i) for i in draft.media_ids if i > 0 or i in remap]
+        for s in draft.reel_scenes:
+            if s.media_id < 0:
+                s.media_id = remap.get(s.media_id, 0)  # 0 = refers to a visual over budget: drop it
+        draft.reel_scenes = [s for s in draft.reel_scenes if s.media_id != 0]
+
         by_id = {m["id"]: m for m in library}
+        for n, v in enumerate(draft.new_visuals, start=1):
+            by_id[-n] = {"id": -n, "kind": v.kind, "duration": 8.0}
         images = {i for i, m in by_id.items() if m.get("kind", "image") == "image"}
         draft.media_ids = [i for i in draft.media_ids if i in (by_id if post_type == "reel" else images)]
         draft.reel_scenes = [s for s in draft.reel_scenes if s.media_id in by_id]
@@ -301,12 +345,12 @@ class ContentAI:
         draft.hashtags = [h.lstrip("#").replace(" ", "") for h in draft.hashtags if h.strip()]
         if post_type == "reel":
             if not draft.reel_scenes:
-                raise AIError("Claude did not return usable reel scenes; upload more images or retry")
+                raise AIError("Claude did not return usable reel scenes; add more media or retry")
             draft.media_ids = list(dict.fromkeys(s.media_id for s in draft.reel_scenes))
         else:
             draft.reel_scenes = []
             if not draft.media_ids:
-                raise AIError("Claude did not pick any valid image from the library")
+                raise AIError("Claude did not pick any valid image")
             draft.media_ids = draft.media_ids[:1] if post_type == "image" else draft.media_ids[:10]
         return draft
 

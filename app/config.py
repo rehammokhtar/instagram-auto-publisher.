@@ -37,6 +37,11 @@ class Settings:
     watch_dir: str = ""
     drive_folder_id: str = ""
     google_service_account_file: str = ""
+    gemini_api_key: str = ""
+    gemini_image_model: str = "gemini-2.5-flash-image"
+    gemini_video_model: str = "veo-3.1-fast-generate-preview"
+    max_generated_images: int = 3
+    max_generated_videos: int = 1
     claude_model: str = "claude-opus-5-5"
     media_dir: Path = field(init=False)
     db_path: Path = field(init=False)
@@ -70,4 +75,9 @@ def load_settings() -> Settings:
         watch_dir=os.environ.get("WATCH_DIR", ""),
         drive_folder_id=os.environ.get("DRIVE_FOLDER_ID", ""),
         google_service_account_file=os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", ""),
+        gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
+        gemini_image_model=os.environ.get("GEMINI_IMAGE_MODEL") or "gemini-2.5-flash-image",
+        gemini_video_model=os.environ.get("GEMINI_VIDEO_MODEL") or "veo-3.1-fast-generate-preview",
+        max_generated_images=int(os.environ.get("MAX_GENERATED_IMAGES") or 3),
+        max_generated_videos=int(os.environ.get("MAX_GENERATED_VIDEOS") or 1),
     )

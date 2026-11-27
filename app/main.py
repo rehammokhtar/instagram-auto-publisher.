@@ -20,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from .ai import AIError, ContentAI
 from .config import load_settings
 from .db import Database
+from .generate import MediaGenerator
 from .instagram import InstagramClient, InstagramError
 from .services import NURSERY_PRESET, ServiceError, Services
 
@@ -38,7 +39,9 @@ def build_services() -> Services:
     db = Database(settings.db_path)
     ig = InstagramClient(settings.ig_user_id, settings.ig_access_token, settings.graph_api_version,
                          dry_run=settings.dry_run)
-    return Services(settings, db, ContentAI(model=settings.claude_model), ig)
+    generator = (MediaGenerator(settings.gemini_api_key, settings.gemini_image_model, settings.gemini_video_model)
+                 if settings.gemini_api_key else None)
+    return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator)
 
 
 def create_app(services: Services | None = None, start_scheduler: bool = True) -> FastAPI:
@@ -156,6 +159,7 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
     @app.get("/posts/new")
     def new_post(request: Request, brief: str = "", post_type: str = "reel"):
         return render(request, "post_new.html", images=svc.usable_media(), audios=svc.audios(),
+                      can_create=bool(svc.generator),
                       brief=brief, post_type=post_type)
 
     @app.post("/posts")
@@ -166,10 +170,12 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         tz_offset: int | None = Form(None),
         media_ids: list[int] = Form([]),
         audio_id: str = Form(""),
+        allow_create: str = Form(""),
     ):
         try:
             post_id = svc.create_post(brief, post_type, scheduled_at or None, media_ids,
-                                      int(audio_id) if audio_id else None, tz_offset)
+                                      int(audio_id) if audio_id else None, tz_offset,
+                                      allow_create=bool(allow_create))
         except USER_ERRORS as e:
             return back(f"/posts/new?post_type={post_type}&brief={quote(brief)}", err=str(e))
         return back(f"/posts/{post_id}", msg="البوست جاهز للمراجعة")
@@ -181,7 +187,7 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
             return back("/", err="البوست مش موجود")
         media = {m["id"]: m for m in svc.visual_media()}
         return render(request, "post_detail.html", post=post, media=media,
-                      full_caption=svc.full_caption(post))
+                      full_caption=svc.full_caption(post), uses_ai_media=svc.uses_generated_media(post))
 
     @app.post("/posts/{post_id}/edit")
     async def edit_post(request: Request, post_id: int):

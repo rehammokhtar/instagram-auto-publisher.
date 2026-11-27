@@ -14,6 +14,11 @@
   <label>معاد النشر (اختياري، ممكن تحدديه بعدين)</label>
   <input type="datetime-local" name="scheduled_at"><input type="hidden" name="tz_offset">
   <p class="muted">🤖 البرنامج هيختار أنسب صور ومقاطع فيديو للفكرة من مكتبتك ({{ images|length }} ملف متاح).</p>
+  {% if can_create %}
+  <label style="font-weight:400"><input type="checkbox" name="allow_create" value="1" checked>
+    ✨ ولو المكتبة مفيهاش حاجة مناسبة، يعمل صور أو فيديو جديد بالذكاء الاصطناعي
+    <span class="muted small">(لحد {{ settings.max_generated_images }} صور و{{ settings.max_generated_videos }} فيديو في البوست. الأطفال بيتعملوا بستايل رسم واضح، مش صور حقيقية، وبيتكتب في الكابشن إنها معمولة بالذكاء الاصطناعي)</span></label>
+  {% else %}<p class="muted small">✨ عشان البرنامج يعمل صور وفيديوهات جديدة، حطي <code>GEMINI_API_KEY</code> في <code>.env</code>.</p>{% endif %}
   <p><button>اعمل البوست ✨</button></p>
   <details><summary class="small muted">اختيار يدوي (اختياري)</summary>
   <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(110px,1fr))">

@@ -8,7 +8,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.ai import (AccountInsight, CompetitorReport, ContentAI, ImageAnalysis, PostDraft, PostIdea,
-                    QualityReview, ReelScene, Trend, TrendReport, VideoAnalysis, VideoMoment, ViralBreakdown)
+                    QualityReview, ReelScene, Trend, TrendReport, VideoAnalysis, VideoMoment, ViralBreakdown,
+                    NewVisual)
+from app.generate import GenerationError, MediaGenerator
 from app.sources import DriveSource, FolderSource
 from app.config import Settings
 from app.db import Database
@@ -27,26 +29,31 @@ class FakeAI(ContentAI):
         self.scores = list(scores)   # one review score per generation
         self.feedback_seen = []
         self.generations = 0
+        self.plan = []          # NewVisual list Claude "asks" to create
+        self.budget_seen = None
 
     def analyze_image(self, path, brand):
         return ImageAnalysis(description=f"photo {path.name[:6]}", tags=["red", "bag"], best_use="product shot",
                              children_faces_visible=self.children)
 
     def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None,
-                      performance_notes="", viral_formulas=None, feedback=None):
+                      performance_notes="", viral_formulas=None, feedback=None, max_new_images=0,
+                      max_new_videos=0):
         self.last_library = library
         self.feedback_seen.append(feedback)
         self.generations += 1
-        ids = [m["id"] for m in library]
+        self.budget_seen = (max_new_images, max_new_videos)
+        ids = [-(i + 1) for i in range(len(self.plan))] + (
+            list(preferred_media_ids) if preferred_media_ids else [m["id"] for m in library])
         draft = PostDraft(
             hook_options=[f"hook {n}" for n in range(10)], chosen_hook="Hook!",
             caption=f"Hook! {brief}\nbody v{self.generations}", hashtags=["#style", "fashion eg"],
-            media_ids=ids + [999],
+            media_ids=ids + [999], new_visuals=list(self.plan),
             reel_scenes=[ReelScene(media_id=i, start=50, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
             + [ReelScene(media_id=999, start=0, text="bad", seconds=2)],
             reasoning="test",
         )
-        return self._validate_media(draft, post_type, library)
+        return self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
 
     def analyze_video(self, frames, duration, brand):
         self.video_frames = frames
@@ -456,3 +463,141 @@ def test_drive_source_lists_and_downloads():
 def test_on_screen_text_drops_emoji():
     from app.reels import clean_text
     assert clean_text("نشاط الألوان 🎨 النهارده ✨") == "نشاط الألوان النهارده"
+
+
+class FakeGenerator:
+    def __init__(self, tmp: Path, fail: bool = False):
+        self.tmp, self.fail, self.calls = tmp, fail, []
+
+    def generate_image(self, prompt, aspect_ratio="4:5"):
+        self.calls.append(("image", aspect_ratio))
+        if self.fail:
+            raise GenerationError("quota")
+        buf = io.BytesIO()
+        Image.new("RGB", (900, 1600), "orange").save(buf, "PNG")
+        return buf.getvalue()
+
+    def generate_video(self, prompt, aspect_ratio="9:16"):
+        self.calls.append(("video", aspect_ratio))
+        if self.fail:
+            raise GenerationError("quota")
+        return make_video(self.tmp / f"gen{len(self.calls)}.mp4", 4)
+
+
+def visual(kind):
+    return NewVisual(kind=kind, prompt="watercolor toddler hands painting", purpose="no painting photo")
+
+
+def test_validate_enforces_creation_budget_and_remaps_ids():
+    draft = PostDraft(hook_options=[], chosen_hook="h", caption="c", hashtags=[], reasoning="r",
+                      new_visuals=[visual("video"), visual("image"), visual("image")],
+                      media_ids=[-1, -2, -3, 5],
+                      reel_scenes=[ReelScene(media_id=-1, start=0, text="a", seconds=3),
+                                   ReelScene(media_id=-2, start=0, text="b", seconds=3),
+                                   ReelScene(media_id=-3, start=0, text="c", seconds=3)])
+    lib = [{"id": 5, "kind": "image"}]
+    out = ContentAI._validate_media(draft.model_copy(deep=True), "reel", lib, max_new_images=1, max_new_videos=0)
+    # video dropped (no video budget), first image kept and renumbered to -1, second image over budget
+    assert [v.kind for v in out.new_visuals] == ["image"]
+    assert [sc.media_id for sc in out.reel_scenes] == [-1]
+    out = ContentAI._validate_media(draft.model_copy(deep=True), "carousel", lib, max_new_images=2)
+    assert out.media_ids == [-1, -2, 5] and len(out.new_visuals) == 2
+
+
+def test_creates_missing_image_discloses_it_and_publishes_4x5(env, tmp_path):
+    svc, graph = env
+    svc.generator = FakeGenerator(tmp_path)
+    svc.ai.plan = [visual("image")]
+    lib = svc.add_media("a.png", make_image())
+    pid = svc.create_post("tip", "image")
+    post = svc.db.get("posts", pid)
+    gen = svc.db.get("media", post["media_ids"][0])
+    assert gen["source"] == "generated" and gen["description"].startswith("✨ (AI)")
+    assert svc.generator.calls == [("image", "4:5")] and svc.ai.budget_seen == (3, 1)
+    assert "الذكاء الاصطناعي" in svc.full_caption(post)
+    svc.approve(pid, None)
+    svc.publish(pid)
+    url = [c for c in graph.calls if "image_url" in c[2]][0][2]["image_url"]
+    assert url.endswith("_feed.jpg")
+    with Image.open(svc.settings.media_dir / url.rsplit("/", 1)[1]) as im:
+        assert im.size == (1080, 1350)
+    # a library-only post carries no disclosure
+    svc.ai.plan = []
+    plain = svc.db.get("posts", svc.create_post("x", "image", media_ids=[lib], allow_create=False))
+    assert "الذكاء الاصطناعي" not in svc.full_caption(plain)
+
+
+def test_reel_with_created_video_renders(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path)
+    svc.ai.plan = [visual("video")]
+    svc.add_media("a.png", make_image())
+    post = svc.db.get("posts", svc.create_post("reel", "reel"))
+    kinds = [svc.db.get("media", m)["kind"] for m in post["media_ids"]]
+    assert "video" in kinds and ("video", "9:16") in svc.generator.calls
+    gen_scene = [sc for sc in post["reel_scenes"] if svc.db.get("media", sc["media_id"])["source"] == "generated"][0]
+    assert gen_scene["start"] == 0
+    assert (svc.settings.media_dir / post["video_filename"]).exists()
+
+
+def test_failed_creation_falls_back_to_library(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path, fail=True)
+    svc.ai.plan = [visual("image")]
+    lib = svc.add_media("a.png", make_image())
+    post = svc.db.get("posts", svc.create_post("x", "carousel"))
+    assert post["media_ids"] == [lib]
+    assert "quota" in post["quality"]["generation_errors"][0]
+
+
+def test_empty_library_ok_when_creation_available(env, tmp_path):
+    svc, _ = env
+    svc.ai.plan = [visual("image")]
+    with pytest.raises(Exception):
+        svc.create_post("x", "image")  # no generator, no library
+    svc.generator = FakeGenerator(tmp_path)
+    assert svc.create_post("x", "image")
+
+
+def test_no_generator_means_no_creation_budget(env):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    svc.create_post("x", "image")
+    assert svc.ai.budget_seen == (0, 0)
+
+
+def test_media_generator_http():
+    calls = {"polls": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.headers["x-goog-api-key"] == "K"
+        if req.url.path.endswith(":generateContent"):
+            body = json.loads(req.content)
+            assert body["generationConfig"]["imageConfig"]["aspectRatio"] == "4:5"
+            import base64
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+                {"text": "here"}, {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(b"PNG").decode()}}]}}]})
+        if req.url.path.endswith(":predictLongRunning"):
+            assert json.loads(req.content)["parameters"]["aspectRatio"] == "9:16"
+            return httpx.Response(200, json={"name": "operations/op1"})
+        if req.url.path.endswith("operations/op1"):
+            calls["polls"] += 1
+            if calls["polls"] < 2:
+                return httpx.Response(200, json={"name": "operations/op1"})
+            return httpx.Response(200, json={"name": "operations/op1", "done": True, "response": {
+                "generateVideoResponse": {"generatedSamples": [{"video": {"uri": "https://files.example/v.mp4"}}]}}})
+        if req.url.host == "files.example":
+            return httpx.Response(200, content=b"MP4")
+        return httpx.Response(404, json={"error": {"message": "?"}})
+
+    gen = MediaGenerator("K", "img-model", "vid-model", http=httpx.Client(transport=httpx.MockTransport(handler)),
+                         poll_interval=0)
+    assert gen.generate_image("p") == b"PNG"
+    assert gen.generate_video("p") == b"MP4" and calls["polls"] == 2
+
+
+def test_media_generator_reports_blocked_prompt():
+    gen = MediaGenerator("K", "m", "v", http=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}}))))
+    with pytest.raises(GenerationError, match="SAFETY"):
+        gen.generate_image("p")

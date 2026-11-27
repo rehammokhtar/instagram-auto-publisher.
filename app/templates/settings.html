@@ -19,6 +19,7 @@
   <b>حالة الربط:</b>
   Instagram: {{ "✅ متوصل" if settings.instagram_configured else "❌ مش متوصل" }} ·
   Dry run: {{ settings.dry_run }} · Auto-approve: {{ settings.auto_approve }} ·
-  Public URL: <code>{{ settings.public_base_url }}</code>
+  Public URL: <code>{{ settings.public_base_url }}</code> ·
+  توليد صور/فيديو: {{ "✅ " ~ settings.gemini_image_model ~ " / " ~ settings.gemini_video_model if settings.gemini_api_key else "❌ محتاج GEMINI_API_KEY" }}
 </div>
 {% endblock %}
