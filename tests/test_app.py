@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.ai import (AccountInsight, CompetitorReport, ContentAI, ImageAnalysis, PostDraft, PostIdea,
-                    QualityReview, ReelScene, Trend, TrendReport, ViralBreakdown)
+                    QualityReview, ReelScene, Trend, TrendReport, VideoAnalysis, VideoMoment, ViralBreakdown)
+from app.sources import DriveSource, FolderSource
 from app.config import Settings
 from app.db import Database
 from app.instagram import InstagramClient, InstagramError, mark_outliers
@@ -41,11 +42,17 @@ class FakeAI(ContentAI):
             hook_options=[f"hook {n}" for n in range(10)], chosen_hook="Hook!",
             caption=f"Hook! {brief}\nbody v{self.generations}", hashtags=["#style", "fashion eg"],
             media_ids=ids + [999],
-            reel_scenes=[ReelScene(media_id=i, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
-            + [ReelScene(media_id=999, text="bad", seconds=2)],
+            reel_scenes=[ReelScene(media_id=i, start=50, text=f"مشهد {n}", seconds=1.5) for n, i in enumerate(ids)]
+            + [ReelScene(media_id=999, start=0, text="bad", seconds=2)],
             reasoning="test",
         )
-        return self._validate_media(draft, post_type, set(ids))
+        return self._validate_media(draft, post_type, library)
+
+    def analyze_video(self, frames, duration, brand):
+        self.video_frames = frames
+        return VideoAnalysis(description="kids painting", tags=["art"], best_use="reel",
+                             children_faces_visible=self.children,
+                             best_moments=[VideoMoment(start=0.5, end=2, what="splash")])
 
     def review_post(self, draft, post_type, brand):
         n = self.scores.pop(0) if len(self.scores) > 1 else self.scores[0]
@@ -281,7 +288,7 @@ def test_child_faces_need_consent(env):
     no_consent = svc.add_media("kid.png", make_image())
     with_consent = svc.add_media("kid2.png", make_image("blue"), consent=True)
     assert svc.db.get("media", no_consent)["children_visible"] == 1
-    assert [m["id"] for m in svc.usable_images()] == [with_consent]
+    assert [m["id"] for m in svc.usable_media()] == [with_consent]
     svc.create_post("x", "image")
     assert [m["id"] for m in svc.ai.last_library] == [with_consent]
 
@@ -362,3 +369,90 @@ def test_migration_adds_columns_to_old_database(tmp_path):
     db = Database(path)
     cols = {r["name"] for r in db.query("PRAGMA table_info(media)")}
     assert {"children_visible", "consent"} <= cols
+
+
+def make_video(path: Path, seconds: int = 3) -> bytes:
+    import subprocess
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=size=640x360:rate=25",
+                    "-t", str(seconds), "-pix_fmt", "yuv420p", str(path)], check=True)
+    return path.read_bytes()
+
+
+def test_folder_sync_imports_with_consent_and_revokes_removed(env, tmp_path):
+    svc, _ = env
+    svc.ai.children = True  # faces visible, but the folder means consent was given
+    folder = tmp_path / "approved"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "a.png").write_bytes(make_image())
+    (folder / "sub" / "b.png").write_bytes(make_image("blue"))
+    (folder / "notes.txt").write_text("ignore me")
+    src = FolderSource(folder)
+    assert svc.sync_sources([src]) == {"added": 2, "removed": 0, "errors": []}
+    assert svc.sync_sources([src])["added"] == 0  # nothing imported twice
+    assert len(svc.usable_media()) == 2 and all(m["consent"] for m in svc.usable_media())
+    (folder / "a.png").unlink()
+    assert svc.sync_sources([src])["removed"] == 1
+    assert [m["original_name"] for m in svc.visual_media()] == ["b.png"]
+
+
+def test_revoked_file_blocks_publishing(env, tmp_path):
+    svc, _ = env
+    folder = tmp_path / "approved"
+    folder.mkdir()
+    (folder / "a.png").write_bytes(make_image())
+    src = FolderSource(folder)
+    svc.sync_sources([src])
+    pid = svc.create_post("x", "image")
+    svc.approve(pid, None)
+    (folder / "a.png").unlink()
+    svc.sync_sources([src])
+    with pytest.raises(Exception):
+        svc.publish(pid)
+    assert svc.db.get("posts", pid)["status"] == "failed"
+
+
+def test_video_is_analysed_and_used_in_reel_but_not_in_photo_posts(env, tmp_path):
+    svc, graph = env
+    vid = svc.add_media("clip.mp4", make_video(tmp_path / "c.mp4", 3))
+    img = svc.add_media("a.png", make_image())
+    m = svc.db.get("media", vid)
+    assert m["kind"] == "video" and 2.9 < m["duration"] < 3.1 and m["thumb"]
+    assert "Best moments: 0-2s splash" in m["description"] and len(svc.ai.video_frames) == 4
+
+    photo = svc.db.get("posts", svc.create_post("x", "carousel"))
+    assert photo["media_ids"] == [img]  # video kept out of photo posts
+
+    reel_id = svc.create_post("y", "reel")
+    reel = svc.db.get("posts", reel_id)
+    vscene = [sc for sc in reel["reel_scenes"] if sc["media_id"] == vid][0]
+    assert vscene["start"] == 1.5  # clamped: 3s clip, 1.5s scene
+    assert (svc.settings.media_dir / reel["video_filename"]).stat().st_size > 10_000
+    svc.approve(reel_id, None)
+    svc.publish(reel_id)
+    call = [c for c in graph.calls if c[2].get("media_type") == "REELS"][0][2]
+    assert call["cover_url"].endswith(".jpg")
+
+
+def test_drive_source_lists_and_downloads():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer TOKEN"
+        if request.url.path.endswith("/files"):
+            assert "'FOLDER' in parents" in request.url.params["q"]
+            return httpx.Response(200, json={"files": [
+                {"id": "1", "name": "kid.jpg", "mimeType": "image/jpeg", "size": "10", "md5Checksum": "abc"},
+                {"id": "2", "name": "doc.pdf", "mimeType": "application/pdf", "size": "5"},
+                {"id": "3", "name": "IMG_1.MOV", "mimeType": "video/quicktime", "size": "20"}]})
+        if request.url.path.endswith("/files/1") and request.url.params.get("alt") == "media":
+            return httpx.Response(200, content=b"JPEGDATA")
+        return httpx.Response(404, json={"error": {"message": "nope"}})
+
+    src = DriveSource("FOLDER", lambda: "TOKEN", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    files = src.list_files()
+    assert [f.name for f in files] == ["kid.jpg", "IMG_1.MOV"]
+    assert files[0].key == "1|abc"
+    assert src.read(files[0]) == b"JPEGDATA"
+
+
+def test_on_screen_text_drops_emoji():
+    from app.reels import clean_text
+    assert clean_text("نشاط الألوان 🎨 النهارده ✨") == "نشاط الألوان النهارده"

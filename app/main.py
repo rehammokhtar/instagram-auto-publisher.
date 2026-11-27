@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -49,6 +50,9 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         if start_scheduler:
             scheduler.add_job(svc.publish_due, "interval", seconds=60, id="publish_due",
                               max_instances=1, coalesce=True)
+            if svc.settings.watch_dir or svc.settings.drive_folder_id:
+                scheduler.add_job(svc.sync_sources, "interval", minutes=10, id="sync_sources",
+                                  max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
             if not svc.settings.dry_run:
                 scheduler.add_job(svc.sync_insights, "interval", hours=6, id="sync_insights",
                                   max_instances=1, coalesce=True)
@@ -107,7 +111,16 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
 
     @app.get("/media")
     def media_page(request: Request):
-        return render(request, "media.html", images=svc.images(), audios=svc.audios())
+        return render(request, "media.html", media=svc.visual_media(), audios=svc.audios(),
+                      sources=bool(svc.settings.watch_dir or svc.settings.drive_folder_id))
+
+    @app.post("/media/sync")
+    def sync_now():
+        r = svc.sync_sources()
+        msg = f"اتسحب {r['added']} ملف جديد، واتشال {r['removed']}"
+        if r["errors"]:
+            return back("/media", err=msg + ". مشاكل: " + " | ".join(r["errors"][:5]))
+        return back("/media", msg=msg + " ✓")
 
     @app.post("/media")
     def upload_media(files: list[UploadFile] = File(...), consent: str = Form("")):
@@ -135,17 +148,14 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
 
     @app.post("/media/{media_id}/delete")
     def delete_media(media_id: int):
-        m = svc.db.get("media", media_id)
-        if m:
-            (svc.settings.media_dir / m["filename"]).unlink(missing_ok=True)
-            svc.db.delete("media", media_id)
+        svc.remove_media(media_id)
         return back("/media", msg="اتمسح")
 
     # ------------------------------------------------------------ posts
 
     @app.get("/posts/new")
     def new_post(request: Request, brief: str = "", post_type: str = "reel"):
-        return render(request, "post_new.html", images=svc.images(), audios=svc.audios(),
+        return render(request, "post_new.html", images=svc.usable_media(), audios=svc.audios(),
                       brief=brief, post_type=post_type)
 
     @app.post("/posts")
@@ -169,7 +179,7 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         post = svc.db.get("posts", post_id)
         if not post:
             return back("/", err="البوست مش موجود")
-        media = {m["id"]: m for m in svc.images()}
+        media = {m["id"]: m for m in svc.visual_media()}
         return render(request, "post_detail.html", post=post, media=media,
                       full_caption=svc.full_caption(post))
 

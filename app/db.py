@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS media (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     filename TEXT NOT NULL,
     original_name TEXT,
-    kind TEXT NOT NULL,              -- image | audio
+    kind TEXT NOT NULL,              -- image | video | audio
     description TEXT DEFAULT '',
     tags TEXT DEFAULT '[]',
     created_at TEXT NOT NULL
@@ -58,7 +58,8 @@ JSON_FIELDS = {"tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes
 
 # Columns added after the first release; created on startup if an older database is missing them.
 MIGRATIONS = {
-    "media": {"children_visible": "INTEGER DEFAULT 0", "consent": "INTEGER DEFAULT 0"},
+    "media": {"children_visible": "INTEGER DEFAULT 0", "consent": "INTEGER DEFAULT 0",
+              "source": "TEXT DEFAULT 'upload'", "source_key": "TEXT", "duration": "REAL", "thumb": "TEXT"},
     "posts": {"quality": "TEXT", "hook_options": "TEXT DEFAULT '[]'", "insights": "TEXT",
               "insights_at": "TEXT"},
 }

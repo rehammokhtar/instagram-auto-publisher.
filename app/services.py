@@ -7,13 +7,23 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import shutil
+import tempfile
+
 from PIL import Image, ImageOps
+
+try:  # iPhone photos are HEIC
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+except ImportError:  # pragma: no cover
+    pass
 
 from .ai import AIError, ContentAI
 from .config import Settings
 from .db import Database, now_iso
 from .instagram import InstagramClient, InstagramError
-from .reels import ReelError, Scene, build_reel
+from .reels import VIDEO_EXT, ReelError, Scene, build_reel, extract_frames, probe_duration
+from .sources import DriveSource, FolderSource, MediaSource, SourceError, service_account_token_provider
 
 log = logging.getLogger(__name__)
 
@@ -66,8 +76,12 @@ class Services:
 
     # ------------------------------------------------------------ media
 
-    def add_media(self, original_name: str, data: bytes, consent: bool = False) -> int:
+    def add_media(self, original_name: str, data: bytes, consent: bool = False,
+                  source: str = "upload", source_key: str | None = None) -> int:
         ext = Path(original_name).suffix.lower()
+        origin = dict(consent=int(consent), source=source, source_key=source_key)
+        if ext in VIDEO_EXT:
+            return self._add_video(original_name, data, ext, origin)
         if ext in AUDIO_EXT:
             filename = f"{uuid.uuid4().hex}{ext}"
             (self.settings.media_dir / filename).write_bytes(data)
@@ -92,30 +106,117 @@ class Services:
             tmp.unlink(missing_ok=True)
 
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="image",
-                                  description="", tags=[], consent=int(consent), created_at=now_iso())
+                                  description="", tags=[], created_at=now_iso(), **origin)
+        self.describe_media(media_id)
+        return media_id
+
+    def _add_video(self, original_name: str, data: bytes, ext: str, origin: dict) -> int:
+        filename = f"{uuid.uuid4().hex}{ext}"
+        path = self.settings.media_dir / filename
+        path.write_bytes(data)
+        try:
+            duration = probe_duration(path)
+            thumb = f"{path.stem}_thumb.jpg"
+            with tempfile.TemporaryDirectory() as tmp:
+                frames = extract_frames(path, Path(tmp), count=1)
+                shutil.copy(frames[0][1], self.settings.media_dir / thumb)
+        except ReelError as e:
+            path.unlink(missing_ok=True)
+            raise ServiceError(f"Could not read video {original_name}: {e}") from e
+        media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="video",
+                                  description="", tags=[], duration=duration, thumb=thumb,
+                                  created_at=now_iso(), **origin)
         self.describe_media(media_id)
         return media_id
 
     def describe_media(self, media_id: int) -> None:
-        """Ask Claude what's in the image so it can be matched to the right post later."""
+        """Ask Claude what's in the image/video so it can be matched to the right post later."""
         media = self.db.get("media", media_id)
+        path = self.settings.media_dir / media["filename"]
         try:
-            analysis = self.ai.analyze_image(self.settings.media_dir / media["filename"], self.brand_profile())
-        except AIError as e:
-            log.warning("Image analysis failed for %s: %s", media_id, e)
+            if media["kind"] == "video":
+                with tempfile.TemporaryDirectory() as tmp:
+                    frames = extract_frames(path, Path(tmp), count=4)
+                    analysis = self.ai.analyze_video(frames, media["duration"] or 0, self.brand_profile())
+            else:
+                analysis = self.ai.analyze_image(path, self.brand_profile())
+        except (AIError, ReelError) as e:
+            log.warning("Media analysis failed for %s: %s", media_id, e)
             self.db.update("media", media_id, description=f"(analysis failed: {e})")
             return
-        self.db.update("media", media_id, description=f"{analysis.description} Best for: {analysis.best_use}",
-                       tags=analysis.tags, children_visible=int(analysis.children_faces_visible))
+        description = f"{analysis.description} Best for: {analysis.best_use}"
+        moments = getattr(analysis, "best_moments", None)
+        if moments:
+            description += " Best moments: " + "; ".join(f"{m.start:.0f}-{m.end:.0f}s {m.what}" for m in moments)
+        self.db.update("media", media_id, description=description, tags=analysis.tags,
+                       children_visible=int(analysis.children_faces_visible))
 
-    def usable_images(self) -> list[dict]:
-        """Images Claude may use: analysed, and no recognisable child without parental consent."""
-        return [m for m in self.images()
+    def usable_media(self) -> list[dict]:
+        """Images/videos Claude may use: analysed, and no recognisable child without parental consent."""
+        return [m for m in self.visual_media()
                 if m["description"] and not m["description"].startswith("(analysis")
                 and (not m.get("children_visible") or m.get("consent"))]
 
+    def visual_media(self) -> list[dict]:
+        return self.db.query("SELECT * FROM media WHERE kind IN ('image', 'video') ORDER BY id DESC")
+
     def images(self) -> list[dict]:
         return self.db.query("SELECT * FROM media WHERE kind = 'image' ORDER BY id DESC")
+
+    # ------------------------------------------------------------ approved folder sync
+
+    def media_sources(self) -> list[MediaSource]:
+        sources: list[MediaSource] = []
+        s = self.settings
+        if s.drive_folder_id and s.google_service_account_file:
+            sources.append(DriveSource(s.drive_folder_id,
+                                       service_account_token_provider(Path(s.google_service_account_file))))
+        if s.watch_dir:
+            sources.append(FolderSource(Path(s.watch_dir).expanduser()))
+        return sources
+
+    def sync_sources(self, sources: list[MediaSource] | None = None) -> dict:
+        """Import new files from the approved folders (with consent) and drop files removed from them.
+
+        Removing a file from the folder revokes it: it leaves the library and can't be published.
+        """
+        sources = self.media_sources() if sources is None else sources
+        result = {"added": 0, "removed": 0, "errors": []}
+        for src in sources:
+            try:
+                files = src.list_files()
+            except SourceError as e:
+                result["errors"].append(f"{src.name}: {e}")
+                continue
+            known = {m["source_key"]: m for m in self.db.query("SELECT * FROM media WHERE source = ?", (src.name,))}
+            current = {f.key for f in files}
+            for f in files:
+                if f.key in known:
+                    continue
+                if f.size > 500 * 1024 * 1024:
+                    result["errors"].append(f"{f.name}: too big")
+                    continue
+                try:
+                    self.add_media(f.name, src.read(f), consent=True, source=src.name, source_key=f.key)
+                    result["added"] += 1
+                except (ServiceError, SourceError, OSError) as e:
+                    result["errors"].append(f"{f.name}: {e}")
+            for key, media in known.items():
+                if key not in current:
+                    self.remove_media(media["id"])
+                    result["removed"] += 1
+        if result["added"] or result["removed"] or result["errors"]:
+            log.info("Folder sync: %s", result)
+        return result
+
+    def remove_media(self, media_id: int) -> None:
+        m = self.db.get("media", media_id)
+        if not m:
+            return
+        for name in (m["filename"], m.get("thumb")):
+            if name:
+                (self.settings.media_dir / name).unlink(missing_ok=True)
+        self.db.delete("media", media_id)
 
     def audios(self) -> list[dict]:
         return self.db.query("SELECT * FROM media WHERE kind = 'audio' ORDER BY id DESC")
@@ -127,7 +228,7 @@ class Services:
                     tz_offset: int | None = None) -> int:
         if post_type not in {"image", "carousel", "reel"}:
             raise ServiceError("Unknown post type")
-        library = self.usable_images()
+        library = self.usable_media()
         if not library:
             raise ServiceError("ارفعي صور الأول. الصور اللي فيها وشوش أطفال لازم يتعلم عليها إن فيه موافقة ولي الأمر")
         trends = self.db.latest_report("trends")
@@ -226,7 +327,8 @@ class Services:
         for s in post["reel_scenes"]:
             media = self.db.get("media", s["media_id"])
             if media:
-                scenes.append(Scene(self.settings.media_dir / media["filename"], s["text"], float(s["seconds"])))
+                scenes.append(Scene(self.settings.media_dir / media["filename"], s["text"], float(s["seconds"]),
+                                    float(s.get("start") or 0)))
         audio = None
         if post.get("audio_id"):
             a = self.db.get("media", post["audio_id"])
@@ -255,12 +357,13 @@ class Services:
         post = self.db.get("posts", post_id)
         try:
             caption = self.full_caption(post)
-            urls = []
+            urls, stills = [], []  # stills: JPEG for each item (video -> its thumbnail), used as reel cover
             for mid in post["media_ids"]:
                 media = self.db.get("media", mid)
                 if not media:
-                    raise ServiceError(f"Image {mid} was deleted")
+                    raise ServiceError(f"الملف {mid} اتشال من المكتبة (أو من فولدر الموافقات)، فالبوست مينفعش يتنشر")
                 urls.append(self.settings.public_url(media["filename"]))
+                stills.append(self.settings.public_url(media.get("thumb") or media["filename"]))
             if post["post_type"] == "image":
                 ig_id = self.ig.publish_image(urls[0], caption)
             elif post["post_type"] == "carousel":
@@ -269,7 +372,7 @@ class Services:
                 if not post.get("video_filename"):
                     raise ServiceError("Reel video has not been rendered")
                 ig_id = self.ig.publish_reel(self.settings.public_url(post["video_filename"]), caption,
-                                             cover_url=urls[0] if urls else None)
+                                             cover_url=stills[0] if stills else None)
         except (InstagramError, ServiceError) as e:
             self.db.update("posts", post_id, status="failed", error=str(e))
             raise ServiceError(str(e)) from e

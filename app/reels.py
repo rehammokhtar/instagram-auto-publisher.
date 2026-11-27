@@ -6,6 +6,7 @@ Text is rendered with Pillow (supports Arabic shaping/RTL via libraqm), then ove
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,11 +31,42 @@ class ReelError(RuntimeError):
     pass
 
 
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".webm"}
+
+
 @dataclass
 class Scene:
-    image: Path
+    image: Path          # image or video file
     text: str
     seconds: float
+    start: float = 0.0   # where to cut from, for videos
+
+    @property
+    def is_video(self) -> bool:
+        return self.image.suffix.lower() in VIDEO_EXT
+
+
+def probe_duration(path: Path) -> float:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True)
+    try:
+        return float(proc.stdout.strip())
+    except ValueError as e:
+        raise ReelError(f"Could not read video {path.name}") from e
+
+
+def extract_frames(video: Path, out_dir: Path, count: int = 4) -> list[tuple[float, Path]]:
+    """Evenly spaced JPEG frames, used to let Claude 'watch' the clip."""
+    duration = probe_duration(video)
+    frames = []
+    for i in range(count):
+        sec = duration * (i + 0.5) / count
+        out = out_dir / f"{video.stem}_f{i}.jpg"
+        _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{sec:.2f}", "-i", str(video),
+              "-frames:v", "1", "-vf", "scale=768:-2", str(out)])
+        frames.append((sec, out))
+    return frames
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont:
@@ -45,6 +77,14 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size)
 
 
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B00-\u2BFF]")
+
+
+def clean_text(text: str) -> str:
+    """The video font has no emoji glyphs (they'd render as empty boxes), so drop them."""
+    return re.sub(r"\s{2,}", " ", _EMOJI.sub("", text)).strip()
+
+
 def _is_rtl(text: str) -> bool:
     return any("\u0590" <= ch <= "\u08ff" for ch in text)
 
@@ -52,7 +92,8 @@ def _is_rtl(text: str) -> bool:
 def render_text_card(text: str, out: Path) -> Path:
     """Transparent 1080x1920 PNG with the scene text in a rounded box, lower third."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    if not text.strip():
+    text = clean_text(text)
+    if not text:
         img.save(out)
         return out
     draw = ImageDraw.Draw(img)
@@ -94,17 +135,26 @@ def build_reel(scenes: list[Scene], out_dir: Path, audio: Path | None = None) ->
             frames = max(int(scene.seconds * FPS), FPS)
             card = render_text_card(scene.text, tmp / f"card{i}.png")
             seg = tmp / f"seg{i}.mp4"
-            zoom_in = i % 2 == 0  # alternate zoom direction for variety
-            zoom = f"min(1+0.0015*on,1.15)" if zoom_in else f"max(1.15-0.0015*on,1)"
-            vf = (
-                f"[0:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase,"
-                f"crop={W * 2}:{H * 2},"
-                f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
-                f"setsar=1[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]"
-            )
+            if scene.is_video:
+                # Cut the clip, fill the vertical frame, freeze the last frame if the clip is too short.
+                inputs = ["-ss", f"{scene.start:.2f}", "-t", f"{scene.seconds:.2f}", "-i", str(scene.image)]
+                vf = (
+                    f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},"
+                    f"tpad=stop_mode=clone:stop_duration=10,setsar=1[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]"
+                )
+            else:
+                zoom_in = i % 2 == 0  # alternate zoom direction for variety
+                zoom = f"min(1+0.0015*on,1.15)" if zoom_in else f"max(1.15-0.0015*on,1)"
+                inputs = ["-i", str(scene.image)]
+                vf = (
+                    f"[0:v]scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase,"
+                    f"crop={W * 2}:{H * 2},"
+                    f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
+                    f"setsar=1[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]"
+                )
             _run([
                 "ffmpeg", "-y", "-loglevel", "error",
-                "-i", str(scene.image), "-i", str(card),
+                *inputs, "-i", str(card),
                 "-filter_complex", vf, "-map", "[v]",
                 "-frames:v", str(frames), "-r", str(FPS),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(seg),

@@ -54,6 +54,28 @@ Instagram API limits to know about:
 - 30 unique hashtag searches per 7 days. The app uses at most 5 per trends run.
 - Competitor lookups only work for Business/Creator accounts.
 
+## Approved media folder (photos and videos with parental consent)
+
+Put approved photos and videos in one folder. The app imports them by itself every 10 minutes, marks them
+as consented, and **chooses the right photos and video clips for each post idea** (including which second
+of a clip to cut from). If you remove a file from the folder, it is removed from the library too, so a
+withdrawn consent can't be published.
+
+**Google Drive (works from any phone, Android or iPhone):**
+1. In Google Cloud Console, create a project, enable the **Google Drive API**, and create a
+   **service account**. Download its JSON key as `service-account.json`.
+2. In Google Drive, create a folder (for example "مسموح للنشر") and **share it with the service account's
+   email** as Viewer.
+3. Set `DRIVE_FOLDER_ID` (the last part of the folder URL) and `GOOGLE_SERVICE_ACCOUNT_FILE` in `.env`.
+4. On the phone, add photos and videos to that folder from the Google Drive app (or Google Photos → Share →
+   Drive).
+
+**Local folder:** set `WATCH_DIR` to a folder on the machine running the app (for example one synced by
+Google Drive for Desktop, OneDrive or Syncthing).
+
+Supported formats: JPG, PNG, WebP, HEIC (iPhone), MP4, MOV, M4V, 3GP, WebM.
+The original sound of video clips is not used; reels get your music track or silence.
+
 ## Workflow
 
 1. **Brand page:** describe your brand, audience, tone and language.

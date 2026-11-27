@@ -10,7 +10,7 @@
     <video controls src="/files/{{ post.video_filename }}"></video>
   {% else %}
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
-    {% for mid in post.media_ids %}{% if media.get(mid) %}<img class="thumb" src="/files/{{ media[mid].filename }}" title="{{ media[mid].description }}">{% endif %}{% endfor %}
+    {% for mid in post.media_ids %}{% if media.get(mid) %}<img class="thumb" src="/files/{{ media[mid].thumb or media[mid].filename }}" title="{{ media[mid].description }}">{% endif %}{% endfor %}
     </div>
   {% endif %}
   <p class="muted small">الطلب: {{ post.brief }}</p>
@@ -49,7 +49,7 @@
   {% if post.post_type == "reel" %}
   <h2>مشاهد الريل</h2>
   <table>{% for s in post.reel_scenes %}
-    <tr><td style="width:90px">{% if media.get(s.media_id) %}<img class="thumb" src="/files/{{ media[s.media_id].filename }}">{% endif %}</td>
+    <tr><td style="width:90px">{% if media.get(s.media_id) %}<img class="thumb" src="/files/{{ media[s.media_id].thumb or media[s.media_id].filename }}">{% if media[s.media_id].kind == "video" %}<div class="small muted">🎬 من {{ "%.1f"|format(s.start or 0) }}s</div>{% endif %}{% endif %}</td>
       <td><input type="text" name="scene_text_{{ loop.index0 }}" value="{{ s.text }}"></td>
       <td style="width:90px"><input type="number" step="0.5" min="1" max="10" name="scene_seconds_{{ loop.index0 }}" value="{{ s.seconds }}"></td></tr>
   {% endfor %}</table>

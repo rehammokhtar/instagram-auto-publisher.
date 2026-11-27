@@ -38,9 +38,21 @@ class ImageAnalysis(BaseModel):
 
 
 class ReelScene(BaseModel):
-    media_id: int = Field(description="id of an image from the media library")
-    text: str = Field(description="Short on-screen text for this scene (max ~8 words)")
-    seconds: float = Field(description="Scene duration, 1.5-5 seconds")
+    media_id: int = Field(description="id of an image or video from the media library")
+    start: float = Field(description="Videos: second in the clip where this scene starts (use its best moments). "
+                                     "Images: 0")
+    text: str = Field(description="Short on-screen text for this scene (max ~8 words, no emojis)")
+    seconds: float = Field(description="Scene duration: 1.5-5 s for images, 1.5-8 s for video clips")
+
+
+class VideoMoment(BaseModel):
+    start: float
+    end: float
+    what: str
+
+
+class VideoAnalysis(ImageAnalysis):
+    best_moments: list[VideoMoment] = Field(description="1-4 strongest moments, with start/end seconds")
 
 
 class PostDraft(BaseModel):
@@ -171,6 +183,25 @@ class ContentAI:
             effort="low",
         )
 
+    def analyze_video(self, frames: list[tuple[float, Path]], duration: float, brand: str) -> VideoAnalysis:
+        """frames: (second, jpeg path) samples across the clip."""
+        content: list = []
+        for sec, path in frames:
+            content.append({"type": "text", "text": f"Frame at {sec:.1f}s:"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                        "data": base64.standard_b64encode(path.read_bytes()).decode()}})
+        content.append({"type": "text", "text": f"Brand profile:\n{brand}\n\nThis video is {duration:.1f}s long. "
+                                                "Describe it for the content library and mark its best moments."})
+        return self._parse(
+            VideoAnalysis, content,
+            system=(
+                "You catalogue video clips for an Instagram content team. Be concrete about what happens and "
+                "when, so an editor who cannot watch it can cut the right moment into a reel. Flag recognisable "
+                "children's faces carefully."
+            ),
+            effort="low",
+        )
+
     # ------------------------------------------------------------ posts
 
     def generate_post(
@@ -185,8 +216,12 @@ class ContentAI:
         viral_formulas: list[dict] | None = None,
         feedback: list[str] | None = None,
     ) -> PostDraft:
+        def kind(m: dict) -> str:
+            return f"video {m.get('duration') or 0:.1f}s" if m.get("kind") == "video" else "image"
+
         catalog = "\n".join(
-            f"- id={m['id']}: {m['description']} (tags: {', '.join(m.get('tags') or [])})" for m in library
+            f"- id={m['id']} [{kind(m)}]: {m['description']} (tags: {', '.join(m.get('tags') or [])})"
+            for m in library
         )
         trend_txt = ""
         if trends:
@@ -206,14 +241,16 @@ class ContentAI:
         if preferred_media_ids:
             preferred = f"\n\nThe user picked these image ids, use them: {preferred_media_ids}"
         rules = {
-            "image": "Choose exactly 1 image. reel_scenes must be empty.",
-            "carousel": "Choose 2-10 images in a logical story order. reel_scenes must be empty.",
-            "reel": "Write 3-8 reel_scenes; each uses one library image and short on-screen text. "
-            "media_ids = the images used, in order. Total length 10-30 seconds.",
+            "image": "Choose exactly 1 image (not a video). reel_scenes must be empty.",
+            "carousel": "Choose 2-10 images (not videos) in a logical story order. reel_scenes must be empty.",
+            "reel": "Write 3-8 reel_scenes; each uses one library image or video and short on-screen text. "
+            "Prefer real video clips over photos when they fit: motion keeps people watching. For a video, set "
+            "start to one of its best moments so the scene fits inside the clip. media_ids = the media used, "
+            "in order. Total length 10-30 seconds.",
         }[post_type]
         prompt = (
             f"Brand profile:\n{brand}\n\nPost type: {post_type}\nBrief: {brief}\n\n"
-            f"Media library (only use these ids, and only images whose content truly fits the scene):\n{catalog}"
+            f"Media library (only use these ids, and only media whose content truly fits the scene):\n{catalog}"
             f"{trend_txt}{extra}{preferred}\n\nRules: {rules}"
         )
         draft = self._parse(
@@ -230,7 +267,7 @@ class ContentAI:
             ),
             effort="high",
         )
-        return self._validate_media(draft, post_type, {m["id"] for m in library})
+        return self._validate_media(draft, post_type, library)
 
     def review_post(self, draft: PostDraft, post_type: str, brand: str) -> QualityReview:
         content = {"type": post_type, "caption": draft.caption, "hashtags": draft.hashtags,
@@ -246,11 +283,21 @@ class ContentAI:
         )
 
     @staticmethod
-    def _validate_media(draft: PostDraft, post_type: str, valid_ids: set[int]) -> PostDraft:
-        draft.media_ids = [i for i in draft.media_ids if i in valid_ids]
-        draft.reel_scenes = [s for s in draft.reel_scenes if s.media_id in valid_ids]
+    def _validate_media(draft: PostDraft, post_type: str, library: list[dict]) -> PostDraft:
+        """Drop ids Claude invented, keep videos out of photo posts, keep clip cuts inside the clip."""
+        by_id = {m["id"]: m for m in library}
+        images = {i for i, m in by_id.items() if m.get("kind", "image") == "image"}
+        draft.media_ids = [i for i in draft.media_ids if i in (by_id if post_type == "reel" else images)]
+        draft.reel_scenes = [s for s in draft.reel_scenes if s.media_id in by_id]
         for scene in draft.reel_scenes:
-            scene.seconds = min(max(scene.seconds, 1.5), 5.0)
+            media = by_id[scene.media_id]
+            if media.get("kind") == "video":
+                duration = float(media.get("duration") or 0)
+                scene.seconds = min(max(scene.seconds, 1.5), 8.0, max(duration, 1.5))
+                scene.start = min(max(scene.start, 0.0), max(duration - scene.seconds, 0.0))
+            else:
+                scene.seconds = min(max(scene.seconds, 1.5), 5.0)
+                scene.start = 0.0
         draft.hashtags = [h.lstrip("#").replace(" ", "") for h in draft.hashtags if h.strip()]
         if post_type == "reel":
             if not draft.reel_scenes:

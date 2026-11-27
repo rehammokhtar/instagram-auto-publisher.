@@ -1,18 +1,29 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>مكتبة الصور</h1>
+<h1>مكتبة الصور والفيديوهات</h1>
+{% if sources %}
+<div class="card row" style="justify-content:space-between">
+  <span>📁 فولدر الموافقات متوصل: أي صورة أو فيديو بتضيفيه فيه بيتسحب لوحده كل 10 دقايق، وبيتعلّم إن عليه موافقة. ولو شلتي ملف من الفولدر، بيتشال من هنا كمان.</span>
+  <form method="post" action="/media/sync" data-slow="بيسحب ويحلل..."><button class="ghost">اسحب دلوقتي</button></form>
+</div>
+{% else %}
+<div class="card small muted">📁 ممكن توصلي فولدر Google Drive للصور والفيديوهات المسموح بيها، والبرنامج يسحب منه لوحده (شوفي <code>DRIVE_FOLDER_ID</code> في <code>.env</code>).</div>
+{% endif %}
 <form class="card" method="post" enctype="multipart/form-data" data-slow="بيترفع وClaude بيحلل الصور...">
-  <label>ارفعي صور (JPG/PNG/WebP) أو موسيقى للريلز (MP3/M4A)</label>
-  <input type="file" name="files" multiple accept="image/*,audio/*">
+  <label>أو ارفعي بإيدك: صور، أو فيديوهات (MP4/MOV)، أو موسيقى للريلز (MP3/M4A)</label>
+  <input type="file" name="files" multiple accept="image/*,video/*,audio/*">
   <p class="muted small">كل صورة Claude بيوصفها ويحطلها tags، وده اللي بيخليه يختار الصورة الصح للكلام الصح. لو الوصف غلط عدليه.</p>
   <label class="small" style="font-weight:400"><input type="checkbox" name="consent" value="1"> عندي موافقة مكتوبة من أولياء الأمور على نشر أي طفل ظاهر في الصور دي</label>
   <p class="muted small">🔒 الصور اللي فيها وشوش أطفال واضحة <b>مش هتستخدم في أي بوست</b> غير لما تعلّمي إن فيه موافقة.</p>
   <button>رفع</button>
 </form>
 <div class="grid">
-{% for m in images %}
+{% for m in media %}
   <div class="card" style="margin:0">
-    <img class="thumb" src="/files/{{ m.filename }}" alt="">
+    {% if m.kind == "video" %}<video class="thumb" src="/files/{{ m.filename }}" poster="/files/{{ m.thumb }}" controls preload="none"></video>
+    <div class="small muted">🎬 {{ "%.0f"|format(m.duration or 0) }} ثانية</div>
+    {% else %}<img class="thumb" src="/files/{{ m.filename }}" alt="">{% endif %}
+    {% if m.source != "upload" %}<div class="badge published" style="margin-top:6px">📁 من فولدر الموافقات</div>{% endif %}
     {% if m.children_visible %}<div class="badge {{ 'published' if m.consent else 'failed' }}" style="margin-top:6px">👶 وشوش أطفال · {{ "فيه موافقة" if m.consent else "مش هتتنشر" }}</div>{% endif %}
     <form method="post" action="/media/{{ m.id }}/edit">
       <label class="small">#{{ m.id }} الوصف</label>
@@ -26,7 +37,7 @@
       </div>
     </form>
   </div>
-{% else %}<p class="muted">لسه مفيش صور.</p>{% endfor %}
+{% else %}<p class="muted">لسه مفيش صور أو فيديوهات.</p>{% endfor %}
 </div>
 {% if audios %}<h2>الموسيقى</h2>
 <div class="card">{% for a in audios %}

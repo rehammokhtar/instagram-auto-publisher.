@@ -34,6 +34,9 @@ class Settings:
     public_base_url: str
     dry_run: bool
     auto_approve: bool
+    watch_dir: str = ""
+    drive_folder_id: str = ""
+    google_service_account_file: str = ""
     claude_model: str = "claude-opus-5-5"
     media_dir: Path = field(init=False)
     db_path: Path = field(init=False)
@@ -64,4 +67,7 @@ def load_settings() -> Settings:
         # Without credentials we can't publish, so default to a safe dry run.
         dry_run=_bool("DRY_RUN", default=not (token and user_id)),
         auto_approve=_bool("AUTO_APPROVE", default=False),
+        watch_dir=os.environ.get("WATCH_DIR", ""),
+        drive_folder_id=os.environ.get("DRIVE_FOLDER_ID", ""),
+        google_service_account_file=os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", ""),
     )
