@@ -29,12 +29,14 @@ class GenerationError(RuntimeError):
 class MediaGenerator:
     def __init__(self, api_key: str, image_model: str, video_model: str, http: httpx.Client | None = None,
                  poll_interval: float = 10.0, poll_timeout: float = 600.0,
-                 tts_model: str = "gemini-3.1-flash-tts-preview", voice: str = "Kore"):
+                 tts_model: str = "gemini-3.1-flash-tts-preview", voice: str = "Kore",
+                 music_model: str = "lyria-3-clip-preview"):
         self.api_key = api_key
         self.image_model = image_model
         self.video_model = video_model
         self.tts_model = tts_model
         self.voice = voice
+        self.music_model = music_model
         self.http = http or httpx.Client(timeout=180, follow_redirects=True)
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
@@ -93,6 +95,23 @@ class MediaGenerator:
                     audio = base64.b64decode(inline["data"])
                     return audio if audio[:4] == b"RIFF" else pcm_to_wav(audio, _rate(inline.get("mimeType", "")))
         raise GenerationError("Gemini returned no audio")
+
+    # ------------------------------------------------------------ music
+
+    def generate_music(self, prompt: str) -> tuple[bytes, str]:
+        """A ~30 s instrumental clip (Lyria). Returns (audio bytes, file extension)."""
+        body = {"contents": [{"parts": [{"text": f"{prompt}\nInstrumental only: no vocals, no lyrics."}]}]}
+        data = self._call("POST", f"{BASE}/models/{self.music_model}:generateContent", json=body).json()
+        for cand in data.get("candidates", []):
+            for part in (cand.get("content") or {}).get("parts", []):
+                inline = part.get("inlineData") or part.get("inline_data")
+                if inline and inline.get("data"):
+                    audio = base64.b64decode(inline["data"])
+                    mime = inline.get("mimeType", "")
+                    if "L16" in mime or "pcm" in mime:
+                        return pcm_to_wav(audio, _rate(mime)), ".wav"
+                    return audio, ".wav" if "wav" in mime else ".mp3"
+        raise GenerationError("Gemini returned no music")
 
     # ------------------------------------------------------------ video
 

@@ -40,7 +40,8 @@ def build_services() -> Services:
     ig = InstagramClient(settings.ig_user_id, settings.ig_access_token, settings.graph_api_version,
                          dry_run=settings.dry_run)
     generator = (MediaGenerator(settings.gemini_api_key, settings.gemini_image_model, settings.gemini_video_model,
-                                tts_model=settings.gemini_tts_model, voice=settings.gemini_tts_voice)
+                                tts_model=settings.gemini_tts_model, voice=settings.gemini_tts_voice,
+                                music_model=settings.gemini_music_model)
                  if settings.gemini_api_key else None)
     return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator)
 

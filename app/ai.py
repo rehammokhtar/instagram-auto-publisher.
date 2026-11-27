@@ -72,7 +72,10 @@ class PostDraft(BaseModel):
     media_ids: list[int] = Field(description="Media to use, in order: library ids, or -1, -2... for new_visuals[0], "
                                              "[1]... (image: 1, carousel: 2-10)")
     music_id: int = Field(description="id of the best-fitting music track from the music library, 0 for none")
-    music_reason: str = Field(description="One short sentence: why this track fits (or why no music)")
+    music_reason: str = Field(description="One short sentence: why this music fits (or why no music)")
+    music_prompt: str = Field(description="Only when no library track fits and creating music is allowed: an "
+                                          "English prompt for a 30 s instrumental (mood, genre, instruments, "
+                                          "tempo in BPM, energy curve). Otherwise empty.")
     new_visuals: list[NewVisual] = Field(description="Visuals to create because the library has nothing that "
                                                      "fits; empty when the library is enough")
     reel_scenes: list[ReelScene] = Field(description="Only for reels: 3-8 scenes in order; empty otherwise")
@@ -233,6 +236,7 @@ class ContentAI:
         max_new_videos: int = 0,
         music_library: list[dict] | None = None,
         voiceover: bool = False,
+        can_create_music: bool = False,
     ) -> PostDraft:
         def kind(m: dict) -> str:
             return f"video {m.get('duration') or 0:.1f}s" if m.get("kind") == "video" else "image"
@@ -277,7 +281,13 @@ class ContentAI:
                                 + (f" ({m['duration']:.0f}s)" if m.get("duration") else "")
                                 for m in music_library or [])
             extra += (f"\n\nMusic library (pick the track whose mood fits the idea best; 0 = no music):\n"
-                      f"{tracks or '(empty: use 0)'}")
+                      f"{tracks or '(empty)'}")
+            if can_create_music:
+                extra += ("\nIf no track truly fits the mood (or the library is empty), set music_id=0 and write "
+                          "music_prompt so a new instrumental is created. For voiceover reels keep it light "
+                          "and unobtrusive.")
+            else:
+                extra += "\nmusic_prompt must be empty."
         preferred = ""
         if preferred_media_ids:
             preferred = f"\n\nThe user picked these image ids, use them: {preferred_media_ids}"
@@ -311,6 +321,8 @@ class ContentAI:
         draft = self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
         if draft.music_id not in {m["id"] for m in music_library or []} or post_type != "reel":
             draft.music_id = 0
+        if draft.music_id or not can_create_music or post_type != "reel":
+            draft.music_prompt = ""
         if not voiceover:
             for scene in draft.reel_scenes:
                 scene.voiceover = ""

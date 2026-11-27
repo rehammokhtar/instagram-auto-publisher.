@@ -38,7 +38,8 @@ class FakeAI(ContentAI):
 
     def generate_post(self, brief, post_type, brand, library, trends=None, preferred_media_ids=None,
                       performance_notes="", viral_formulas=None, feedback=None, max_new_images=0,
-                      max_new_videos=0, music_library=None, voiceover=False):
+                      max_new_videos=0, music_library=None, voiceover=False, can_create_music=False):
+        self.can_create_music_seen = can_create_music
         self.music_seen, self.voiceover_seen = music_library, voiceover
         self.last_library = library
         self.feedback_seen.append(feedback)
@@ -51,6 +52,7 @@ class FakeAI(ContentAI):
             caption=f"Hook! {brief}\nbody v{self.generations}", hashtags=["#style", "fashion eg"],
             media_ids=ids + [999], new_visuals=list(self.plan),
             music_id=(music_library[0]["id"] if music_library else 0), music_reason="calm fits",
+            music_prompt="" if (music_library or not can_create_music) else "soft ukulele 90 BPM",
             reel_scenes=[ReelScene(media_id=i, start=50, text=f"مشهد {n}", seconds=1.5,
                                    voiceover=f"كلام المشهد {n}" if voiceover else "") for n, i in enumerate(ids)]
             + [ReelScene(media_id=999, start=0, text="bad", seconds=2, voiceover="")],
@@ -477,6 +479,16 @@ class FakeGenerator:
     def __init__(self, tmp: Path, fail: bool = False, speech_fail: bool = False):
         self.tmp, self.fail, self.speech_fail, self.calls = tmp, fail, speech_fail, []
 
+    def generate_music(self, prompt):
+        import subprocess
+        self.calls.append(("music", prompt))
+        if self.fail:
+            raise GenerationError("quota")
+        out = self.tmp / f"music{len(self.calls)}.mp3"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=30", str(out)],
+                       check=True)
+        return out.read_bytes(), ".mp3"
+
     def generate_speech(self, text, style=""):
         self.calls.append(("speech", text))
         if self.speech_fail:
@@ -505,7 +517,7 @@ def visual(kind):
 
 def test_validate_enforces_creation_budget_and_remaps_ids():
     draft = PostDraft(hook_options=[], chosen_hook="h", caption="c", hashtags=[], reasoning="r",
-                      music_id=0, music_reason="",
+                      music_id=0, music_reason="", music_prompt="",
                       new_visuals=[visual("video"), visual("image"), visual("image")],
                       media_ids=[-1, -2, -3, 5],
                       reel_scenes=[ReelScene(media_id=-1, start=0, text="a", seconds=3, voiceover=""),
@@ -703,3 +715,49 @@ def test_media_generator_speech_pcm_to_wav():
     import wave
     with wave.open(io.BytesIO(wav)) as w:
         assert w.getframerate() == 24000 and w.getnframes() == 2400
+
+
+def test_empty_music_library_creates_track_and_reuses_it(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path)
+    svc.add_media("a.png", make_image())
+    post = svc.db.get("posts", svc.create_post("reel", "reel", allow_create=False, voiceover=False))
+    track = svc.db.get("media", post["audio_id"])
+    assert track["kind"] == "audio" and track["source"] == "generated"
+    assert ("music", "soft ukulele 90 BPM") in svc.generator.calls
+    assert "الذكاء الاصطناعي" in svc.full_caption(post)  # AI music is disclosed too
+    from app.reels import probe_duration
+    assert "audio" in audio_streams(svc.settings.media_dir / post["video_filename"])
+    # next reel: the library now has a track, so Claude picks it instead of creating another
+    second = svc.db.get("posts", svc.create_post("reel 2", "reel", allow_create=False, voiceover=False))
+    assert second["audio_id"] == track["id"]
+    assert len([c for c in svc.generator.calls if c[0] == "music"]) == 1
+
+
+def test_music_creation_failure_keeps_going(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path, fail=True)
+    svc.add_media("a.png", make_image())
+    post = svc.db.get("posts", svc.create_post("reel", "reel", allow_create=False, voiceover=False))
+    assert post["audio_id"] is None and "music: quota" in post["quality"]["generation_errors"]
+
+
+def test_no_music_creation_without_generator_or_when_none_chosen(env, tmp_path):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    svc.create_post("reel", "reel")
+    assert svc.ai.can_create_music_seen is False
+    svc.generator = FakeGenerator(tmp_path)
+    svc.create_post("reel", "reel", audio_id=0, voiceover=False)
+    assert svc.ai.can_create_music_seen is False
+
+
+def test_media_generator_music():
+    import base64
+    def handler(req):
+        assert req.url.path.endswith("lyria-3-clip-preview:generateContent")
+        assert "no vocals" in json.loads(req.content)["contents"][0]["parts"][0]["text"]
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+            {"text": "[Verse] ..."}, {"inlineData": {"mimeType": "audio/mpeg", "data": base64.b64encode(b"ID3").decode()}}]}}]})
+    gen = MediaGenerator("K", "i", "v", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert gen.generate_music("happy") == (b"ID3", ".mp3")

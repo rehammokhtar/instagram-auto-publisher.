@@ -97,9 +97,12 @@ decides per post and per reel scene: use a real photo/clip from the library, or 
   dialect; the first line is the spoken hook). It is voiced with Gemini TTS (same `GEMINI_API_KEY`, voice
   set by `GEMINI_TTS_VOICE`). Each scene stretches to fit its line (up to 12 s). Voice clips are cached, so
   editing one line only re-voices that line. You can edit lines or turn voiceover off per post.
-- **Music:** upload royalty-free tracks (or drop them in the approved folder). Claude can't listen to audio,
-  so give each track a short mood description on the Media page ("calm piano, warm"). By default Claude
-  picks the best-fitting track for each reel and explains why; you can choose "no music" or a specific track.
+- **Music:** no library needed. By default Claude picks a fitting track from the music library, and when
+  none fits (or the library is empty) it writes a music brief and a new 30 s instrumental is created with
+  Google Lyria (same `GEMINI_API_KEY`, model `GEMINI_MUSIC_MODEL`). Created tracks are saved to the library
+  and reused by later reels, and AI music is included in the caption disclosure. You can also upload your
+  own royalty-free tracks; Claude can't listen to audio, so give each one a short mood description
+  ("calm piano, warm"). Per post you can choose "no music" or a specific track.
   The music fades out at the end and is automatically turned down while the voice speaks.
 
 Photos for feed posts are converted to 1080×1350 (4:5) with a blurred fill, because Instagram rejects

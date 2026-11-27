@@ -11,11 +11,11 @@
   </select>
   <label>🎵 الموسيقى (للريلز)</label>
   <select name="audio_id">
-    <option value="auto">🤖 البرنامج يختار الأنسب للفكرة</option>
+    <option value="auto">🤖 البرنامج يختار من المكتبة، أو يعمل مزيكا جديدة</option>
     <option value="none">بدون موسيقى</option>
     {% for a in audios %}<option value="{{ a.id }}">{{ a.description }}</option>{% endfor %}
   </select>
-  {% if not audios %}<p class="muted small">مكتبة المزيكا فاضية. ارفعي تراكات من <a href="/media">المكتبة</a> عشان البرنامج يختار منها.</p>{% endif %}
+  {% if not audios %}<p class="muted small">{% if can_create %}مكتبة المزيكا فاضية، ومفيش مشكلة: البرنامج هيعمل مزيكا مناسبة لكل ريل ويحفظها في المكتبة.{% else %}مكتبة المزيكا فاضية. ارفعي تراكات، أو حطي <code>GEMINI_API_KEY</code> عشان البرنامج يعمل مزيكا.{% endif %}</p>{% endif %}
   {% if can_create %}
   <label style="font-weight:400"><input type="checkbox" name="voiceover" value="1" checked> 🎙️ Voiceover: صوت بيتكلم في الريل</label>
   {% else %}<p class="muted small">🎙️ الـ Voiceover محتاج <code>GEMINI_API_KEY</code>.</p>{% endif %}

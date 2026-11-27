@@ -42,6 +42,7 @@ class Settings:
     gemini_video_model: str = "veo-3.1-fast-generate-preview"
     gemini_tts_model: str = "gemini-3.1-flash-tts-preview"
     gemini_tts_voice: str = "Kore"
+    gemini_music_model: str = "lyria-3-clip-preview"
     max_generated_images: int = 3
     max_generated_videos: int = 1
     claude_model: str = "claude-opus-5-5"
@@ -82,6 +83,7 @@ def load_settings() -> Settings:
         gemini_video_model=os.environ.get("GEMINI_VIDEO_MODEL") or "veo-3.1-fast-generate-preview",
         gemini_tts_model=os.environ.get("GEMINI_TTS_MODEL") or "gemini-3.1-flash-tts-preview",
         gemini_tts_voice=os.environ.get("GEMINI_TTS_VOICE") or "Kore",
+        gemini_music_model=os.environ.get("GEMINI_MUSIC_MODEL") or "lyria-3-clip-preview",
         max_generated_images=int(os.environ.get("MAX_GENERATED_IMAGES") or 3),
         max_generated_videos=int(os.environ.get("MAX_GENERATED_VIDEOS") or 1),
     )

@@ -33,7 +33,7 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav"}
 MAX_IMAGE_SIDE = 2160
 FEED_SIZE = (1080, 1350)  # 4:5, Instagram's tallest feed format (taller photos are rejected)
-AI_DISCLOSURE = "✨ بعض الصور أو الفيديوهات في البوست ده معمولة بالذكاء الاصطناعي."
+AI_DISCLOSURE = "✨ بعض الصور أو الفيديوهات أو الموسيقى في البوست ده معمولة بالذكاء الاصطناعي."
 MAX_SCENE_SECONDS = 12.0  # a scene can stretch to fit its voiceover, up to this
 AUTO = None               # audio_id=None means "let Claude pick the music"; 0 means "no music"
 QUALITY_THRESHOLD = 7.5   # average score (1-10) a post needs to pass the quality gate
@@ -267,6 +267,7 @@ class Services:
             viral_formulas=competitors["data"].get("viral_breakdowns") if competitors else None,
             max_new_images=max_images, max_new_videos=max_videos,
             music_library=self.audios() if audio_id is AUTO else [],
+            can_create_music=audio_id is AUTO and bool(self.generator),
             voiceover=voiceover and bool(self.generator),
         )
         # Quality gate: generate, have a strict reviewer score it, rewrite with its fixes if it is weak.
@@ -283,6 +284,15 @@ class Services:
         draft, review = best
         # Create visuals only for the draft we keep, so rejected drafts cost nothing extra.
         generation_errors = self._create_visuals(draft, post_type) if draft.new_visuals else []
+        if post_type == "reel" and draft.music_prompt and self.generator:
+            try:
+                data, ext = self.generator.generate_music(draft.music_prompt)
+                draft.music_id = self.add_media(f"music_{uuid.uuid4().hex[:6]}{ext}", data, consent=True,
+                                                source="generated",
+                                                description=f"✨ (AI) {draft.music_prompt[:140]}")
+            except (GenerationError, ServiceError) as e:
+                log.warning("Creating music failed: %s", e)
+                generation_errors.append(f"music: {e}")
         quality = {**review.model_dump(), "average": review.average, "passed": review.average >= QUALITY_THRESHOLD,
                    "generation_errors": generation_errors}
         post_id = self.db.insert(
@@ -443,6 +453,8 @@ class Services:
 
     def uses_generated_media(self, post: dict) -> bool:
         ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
+        if post.get("audio_id"):
+            ids.add(post["audio_id"])
         if not ids:
             return False
         marks = ",".join("?" * len(ids))

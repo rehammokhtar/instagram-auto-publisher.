@@ -51,6 +51,6 @@
     <button class="ghost small">حفظ</button>
     <button class="danger small" formaction="/media/{{ a.id }}/delete" onclick="return confirm('تمسحي التراك؟')">مسح</button>
   </form>
-  {% else %}<p class="muted small">لسه مفيش موسيقى. ارفعيها من فوق (MP3/M4A)، أو حطيها في فولدر الموافقات.</p>{% endfor %}
+  {% else %}<p class="muted small">لسه مفيش موسيقى. مش لازم ترفعي حاجة: البرنامج بيعمل مزيكا لكل ريل لوحده (لو <code>GEMINI_API_KEY</code> موجود) وبيحفظها هنا.</p>{% endfor %}
 </div>
 {% endblock %}
