@@ -1,5 +1,5 @@
 # Runs the auto-publisher on GitHub's servers, so no computer has to stay on.
-#   - every 30 minutes: publish approved posts that are due
+#   - every hour: publish approved posts that are due (a quick check when nothing is due)
 #   - every night: sync the approved Drive folder, refresh research weekly, create posts for empty slots
 #   - by hand (Actions tab → "Instagram publisher" → Run workflow): approve, reject, status, plan, publish
 # The app's data (database + created media) is saved encrypted with the STATE_KEY secret on the
@@ -8,7 +8,7 @@ name: Instagram publisher
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # publish due posts
+    - cron: "7 * * * *"      # publish due posts (hourly keeps a private repo well inside the free minutes)
     - cron: "17 2 * * *"     # plan (02:17 UTC = 04:17 Cairo)
   workflow_dispatch:
     inputs:
@@ -85,34 +85,6 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - run: pip install -r requirements.txt
-
-      - name: Install ffmpeg (to render reels)
-        if: steps.cmd.outputs.command == 'plan'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-
-      - name: Install cloudflared (temporary public link for Instagram to fetch media)
-        if: steps.cmd.outputs.command == 'publish'
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
-            https://github.com/cloudflare/cloudflared/releases/download/2025.11.1/cloudflared-linux-amd64
-          chmod +x "$RUNNER_TEMP/cloudflared"
-          echo "CLOUDFLARED=$RUNNER_TEMP/cloudflared" >> "$GITHUB_ENV"
-
-      - name: Google service account key
-        env:
-          KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          if [ -n "$KEY" ]; then
-            printf '%s' "$KEY" > "$RUNNER_TEMP/service-account.json"
-            echo "GOOGLE_SERVICE_ACCOUNT_FILE=$RUNNER_TEMP/service-account.json" >> "$GITHUB_ENV"
-          fi
-
       - name: Restore saved state
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
@@ -136,8 +108,55 @@ jobs:
             echo "No saved state yet: starting fresh"
           fi
 
+      - name: Anything due?
+        id: due
+        if: steps.cmd.outputs.command == 'publish'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sqlite3
+          from datetime import datetime, timezone
+          db = "data/app.db"
+          now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+          n = 0
+          if os.path.exists(db):
+              n = sqlite3.connect(db).execute(
+                  "SELECT COUNT(*) FROM posts WHERE status = 'approved' AND scheduled_at <= ?", (now,)).fetchone()[0]
+          print(f"due={'true' if n else 'false'}")
+          PY
+
+      - uses: actions/setup-python@v5
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
+
+      - name: Install ffmpeg (to render reels)
+        if: steps.cmd.outputs.command == 'plan'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Install cloudflared (temporary public link for Instagram to fetch media)
+        if: steps.due.outputs.due == 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2025.11.1/cloudflared-linux-amd64
+          chmod +x "$RUNNER_TEMP/cloudflared"
+          echo "CLOUDFLARED=$RUNNER_TEMP/cloudflared" >> "$GITHUB_ENV"
+
+      - name: Google service account key
+        env:
+          KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$KEY" ]; then
+            printf '%s' "$KEY" > "$RUNNER_TEMP/service-account.json"
+            echo "GOOGLE_SERVICE_ACCOUNT_FILE=$RUNNER_TEMP/service-account.json" >> "$GITHUB_ENV"
+          fi
+
       - name: Run
         id: run
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
         env:
           COMMAND: ${{ steps.cmd.outputs.command }}
           POST_ID: ${{ inputs.post_id }}

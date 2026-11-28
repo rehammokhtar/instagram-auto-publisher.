@@ -57,7 +57,8 @@ tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagra
    to the AI. Files removed from the approved folder are removed from the library, which revokes consent.
 2. **AI disclosure.** Posts that use generated media get `AI_DISCLOSURE` appended to the caption.
 3. **Secrets.** Never commit `.env`, `service-account*.json`, `data/`, tokens or keys. The repository is
-   **public**, and GitHub Actions logs are public too, so never print secrets or private data in them.
+   private, but treat it as if it could become public. Never print secrets or private data in GitHub
+   Actions logs.
 4. **Saved state.** Don't modify or delete the `publisher-state` branch by hand. It holds the encrypted
    database for GitHub Actions, and without it every scheduled post is lost.
 
@@ -78,9 +79,11 @@ Done:
 - Viral engine: hook lab, quality gate, viral breakdowns, child-consent filter, insights loop.
 - Approved-folder sync (Google Drive / local), video clips in reels.
 - Gemini-created images, videos, voiceover and music.
-- GitHub Actions runner (`app/cloud.py` + `publisher.yml`): nightly plan, publishing every 30 minutes,
+- GitHub Actions runner (`app/cloud.py` + `publisher.yml`): nightly plan, hourly publishing,
   approve/reject from the phone, encrypted state branch, temporary Cloudflare link so Instagram can fetch
-  media.
+  media. Publishing runs hourly and stops early when nothing is due, to stay inside the private repo's
+  2,000 free Actions minutes a month.
+- `main` is the main branch. Open new work as branches with pull requests into `main`.
 
 Not yet verified live: a real publish through the Cloudflare quick tunnel (tested only with mocks).
 

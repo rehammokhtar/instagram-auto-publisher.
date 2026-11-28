@@ -114,7 +114,7 @@ feed photos taller than 4:5.
 
 | When | What |
 |---|---|
-| Every 30 minutes | Publishes approved posts whose time has come. |
+| Every hour | Publishes approved posts whose time has come. When nothing is due, the run stops after a few seconds. |
 | Every night (04:17 Cairo) | Imports new photos/videos from the approved Drive folder, updates insights, refreshes trends and competitor research once a week, and creates posts for the empty slots of the next 7 days. |
 | By hand, from the GitHub app or a phone browser | **Actions → Instagram publisher → Run workflow**: `status`, `approve` (optionally with a new time), `reject`, `plan`, `publish`. |
 
@@ -159,13 +159,12 @@ minutes later.
 4. Run **plan** once by hand, open its Summary, and check the posts. Then let the schedule take over.
 
 Good to know:
-- **Cost:** GitHub Actions is free for public repositories. The Claude and Gemini APIs are billed per use:
-  about one post per slot, capped by `MAX_NEW_POSTS`.
-- **Privacy:** this repository is public. Saved data is encrypted, but **Actions logs and summaries are
-  public**: they show captions, times and error messages. Making the repository private hides them. Private
-  repositories get 2,000 free Actions minutes a month, so change the publish schedule to hourly
-  (`"7 * * * *"`).
-- GitHub can start scheduled runs 5–30 minutes late, so posts go out a little after their slot.
+- **Cost:** a private repository gets 2,000 free GitHub Actions minutes a month. This setup uses about 900:
+  hourly checks take one minute each, and the nightly plan takes a few minutes. The tests workflow uses a little
+  more. The Claude and Gemini APIs are billed per use: about one post per slot, capped by `MAX_NEW_POSTS`.
+- **Privacy:** keep the repository private. Saved data is encrypted either way, but Actions logs and
+  summaries (captions, times, error messages) are visible to anyone who can see the repository.
+- Posts go out within about an hour after their slot: the check runs hourly, and GitHub can start it 5–30 minutes late. Need an exact time? Run `publish` by hand.
 - GitHub pauses schedules in a repository with no commits for 60 days; re-enable them from the Actions tab.
 - An Instagram access token from a long-lived user token expires after about 60 days. A Page access token
   generated from a long-lived user token doesn't expire. When the token expires, publishing fails with a
