@@ -46,7 +46,11 @@ def build_services() -> Services:
                                 tts_model=settings.gemini_tts_model, voice=settings.gemini_tts_voice,
                                 music_model=settings.gemini_music_model)
                  if settings.gemini_api_key else None)
-    return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator)
+    others = {}
+    if settings.openai_api_key:
+        from .ai_openai import OpenAIContentAI
+        others["openai"] = OpenAIContentAI(model=settings.openai_model)
+    return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator, other_ais=others)
 
 
 def create_app(services: Services | None = None, start_scheduler: bool = True) -> FastAPI:
@@ -278,6 +282,13 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
             conn.execute("DELETE FROM chat_messages")
         return back("/agent", msg="اتمسحت ✓")
 
+    @app.post("/settings/ai")
+    def save_ai_provider(provider: str = Form("claude")):
+        if provider not in svc.ais:
+            return back("/settings", err="الـ AI ده مش متوصل. ضيفي المفتاح بتاعه في .env الأول.")
+        svc.db.set_setting("ai_provider", provider)
+        return back("/settings", msg=f"الكتابة دلوقتي بـ {svc.PROVIDERS[provider]} ✓")
+
     # ------------------------------------------------------------ skills & more
 
     @app.get("/more")
@@ -347,7 +358,9 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
     def settings_page(request: Request):
         saved = svc.db.get_setting("brand_saved") == "1"
         brand = {k: svc.db.get_setting(k) or ("" if saved else NURSERY_PRESET.get(k, "")) for k in BRAND_FIELDS}
-        return render(request, "settings.html", brand=brand, saved=saved)
+        return render(request, "settings.html", brand=brand, saved=saved, providers=svc.PROVIDERS,
+                      available=list(svc.ais), current=svc.ai_provider,
+                      models={"claude": svc.settings.claude_model, "openai": svc.settings.openai_model})
 
     @app.post("/settings")
     async def save_settings(request: Request):

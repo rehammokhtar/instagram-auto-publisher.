@@ -46,6 +46,8 @@ app/skills.py      skills library; ContentAI.system_blocks() adds enabled skills
 app/cloud.py       headless runner for GitHub Actions: plan, publish, approve, reject, status, prune
 app/services.py    business logic shared by both: media, posts, quality gate, publishing, research
 app/ai.py          Claude calls (structured outputs via pydantic models, vision, web search)
+app/ai_openai.py   OpenAIContentAI: same interface on ChatGPT; overrides only _parse and research_trends_web.
+                   Services.ai picks the writer (Brand page setting, else AI_PROVIDER; falls back to Claude)
 app/generate.py    Gemini: images, Veo video, TTS voiceover, Lyria music
 app/instagram.py   Graph API client (publish image/carousel/reel, business discovery, hashtags, insights)
 app/reels.py       ffmpeg reel builder + Pillow text cards (Arabic RTL)
@@ -57,6 +59,7 @@ tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagra
 deploy/            Google Cloud free VM: setup.sh (swap, Caddy HTTPS via sslip.io, systemd), update.sh, guide
 tests/test_web.py  login, dashboard, inbox, agent chat
 tests/test_skills.py skills parsing, injection into AI calls, skills page
+tests/test_openai.py ChatGPT provider mapping and the writer switch
 ```
 
 ## Rules
@@ -81,6 +84,7 @@ tests/test_skills.py skills parsing, injection into AI calls, skills page
 - User-facing text (UI and error messages people see) is in **Egyptian Arabic**. Code, comments, logs and
   commits are in English.
 - Tests never call real APIs. Extend `FakeAI` / `GraphMock` in `tests/test_app.py` instead.
+- New AI features go in `ContentAI` (app/ai.py) through `_parse`, so they work on both Claude and ChatGPT.
 - Keep it simple: plain functions, no new frameworks, no ORM. Add a dependency only when it clearly earns its
   place, and pin a minimum version in `requirements.txt`.
 - New env settings go in `app/config.py` (or `app/cloud.py` for cloud-only ones), in `.env.example`, and in
@@ -102,6 +106,9 @@ Done:
 
 - Web app as a social media agent: login, performance dashboard, inbox (comments + DMs) with AI
   suggestions that the owner sends by hand, agent chat, phone layout with bottom tabs, installable.
+- Switchable writing AI: Claude (default) or ChatGPT (OPENAI_API_KEY, OPENAI_MODEL=gpt-5-mini), chosen on
+  the Brand page. Manus was considered: its API runs long background agent tasks, which doesn't fit quick
+  structured writing; it could suit deep research later.
 - Skills library (More → Skills): owner-added SKILL.md playbooks applied per task kind; phone "More" tab
   reaches Images, Skills, Trends, Competitors and Brand.
 - Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan

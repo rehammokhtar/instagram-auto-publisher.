@@ -63,6 +63,7 @@ ask ANTHROPIC_API_KEY "Anthropic API key (sk-ant-...)" secret
 ask IG_USER_ID "Instagram user ID (1784...)"
 ask IG_ACCESS_TOKEN "Instagram access token" secret
 ask GEMINI_API_KEY "Gemini API key (optional)" secret
+ask OPENAI_API_KEY "OpenAI API key, to let ChatGPT write instead of Claude (optional)" secret
 ask FB_PAGE_ID "Facebook Page ID for DMs (optional)"
 ask DRIVE_FOLDER_ID "Approved Google Drive folder ID (optional)"
 grep -q '^DRY_RUN=' .env || set_env DRY_RUN "$(grep -q '^IG_ACCESS_TOKEN=.' .env && echo false || echo true)"

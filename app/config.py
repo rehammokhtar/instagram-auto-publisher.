@@ -50,6 +50,9 @@ class Settings:
     app_secret: str = ""         # extra key for signing login cookies
     fb_page_id: str = ""         # Facebook Page linked to Instagram: needed for DMs
     auto_plan: bool = False      # server mode: create posts for empty slots every night (see app/cloud.py)
+    ai_provider: str = "claude"  # who writes: claude | openai (the Brand page can switch it)
+    openai_api_key: str = ""
+    openai_model: str = "gpt-5-mini"
     media_dir: Path = field(init=False)
     db_path: Path = field(init=False)
 
@@ -94,4 +97,7 @@ def load_settings() -> Settings:
         app_secret=os.environ.get("APP_SECRET", ""),
         fb_page_id=os.environ.get("FB_PAGE_ID", ""),
         auto_plan=_bool("AUTO_PLAN", default=False),
+        ai_provider=(os.environ.get("AI_PROVIDER") or "claude").strip().lower(),
+        openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
+        openai_model=os.environ.get("OPENAI_MODEL") or "gpt-5-mini",
     )

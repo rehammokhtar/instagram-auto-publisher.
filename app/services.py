@@ -62,13 +62,26 @@ class ServiceError(RuntimeError):
 
 class Services:
     def __init__(self, settings: Settings, db: Database, ai: ContentAI, ig: InstagramClient,
-                 generator: MediaGenerator | None = None):
+                 generator: MediaGenerator | None = None, other_ais: dict[str, ContentAI] | None = None):
         self.settings = settings
         self.db = db
-        self.ai = ai
+        self.ais: dict[str, ContentAI] = {"claude": ai, **(other_ais or {})}
+        for model in self.ais.values():
+            model.skills = self.skills_for
         self.ig = ig
         self.generator = generator
-        self.ai.skills = self.skills_for
+
+    PROVIDERS = {"claude": "Claude (Anthropic)", "openai": "ChatGPT (OpenAI)"}
+
+    @property
+    def ai_provider(self) -> str:
+        """Which AI writes: the Brand page choice, else AI_PROVIDER; Claude if the choice isn't set up."""
+        choice = self.db.get_setting("ai_provider") or self.settings.ai_provider
+        return choice if choice in self.ais else "claude"
+
+    @property
+    def ai(self) -> ContentAI:
+        return self.ais[self.ai_provider]
 
     # ------------------------------------------------------------ skills
 

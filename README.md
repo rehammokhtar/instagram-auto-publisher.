@@ -121,6 +121,8 @@ The web app is your control room, built for the phone (bottom tab bar, add it to
 
 | 🧠 **Skills** (More → Skills) | Add playbooks the AI must follow, in the same `SKILL.md` format as Claude skills: upload a `.md` or `.zip`, paste a GitHub link, or paste the text. Pick where each one applies: writing posts (also used by the quality review), inbox replies, the agent chat, or trends and competitor research. Skills can be switched off at any time. Only the text is used; scripts inside a skill don't run. Long skills raise the cost of every AI call, so they are sent as a cached block and capped. |
 
+| 🔁 **Claude or ChatGPT** (Brand page → "Who writes?") | Choose the AI that writes captions and hooks, scores posts, replies in the inbox, runs the agent chat, analyses competitors and trends, and describes photos. Claude is the default. For ChatGPT, add `OPENAI_API_KEY`; the model is `OPENAI_MODEL`, default `gpt-5-mini`, which is much cheaper per post. Both use the same prompts, answer formats, quality gate and skills, so you can switch back at any time. Images, video, voice and music stay on Gemini. If the chosen AI's key is removed, the app falls back to Claude. |
+
 Login: set `APP_PASSWORD`. Every page needs it, except `/files/` (Instagram downloads post media from
 there) and `/healthz`.
 
@@ -227,6 +229,7 @@ app/
   cloud.py        headless runner for GitHub Actions (plan, publish, approve, reject, status)
   services.py     business logic (media, posts, publishing, research)
   ai.py           Claude calls (structured outputs, vision, web search)
+  ai_openai.py    the same functions on ChatGPT (OpenAI Responses API)
   instagram.py    Graph API client (publish image/carousel/reel, business discovery, hashtags)
   reels.py        ffmpeg reel builder + Pillow text cards
   db.py           SQLite
