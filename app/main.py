@@ -51,6 +51,9 @@ def build_services() -> Services:
     if settings.openai_api_key:
         from .ai_openai import OpenAIContentAI
         others["openai"] = OpenAIContentAI(model=settings.openai_model)
+    if settings.gemini_api_key:
+        from .ai_gemini import GeminiContentAI
+        others["gemini"] = GeminiContentAI(settings.gemini_api_key, model=settings.gemini_text_model)
     return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator, other_ais=others)
 
 
@@ -486,7 +489,8 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         brand = {k: svc.db.get_setting(k) or ("" if saved else NURSERY_PRESET.get(k, "")) for k in BRAND_FIELDS}
         return render(request, "settings.html", brand=brand, saved=saved, providers=svc.PROVIDERS,
                       available=list(svc.ais), current=svc.ai_provider,
-                      models={"claude": svc.settings.claude_model, "openai": svc.settings.openai_model})
+                      models={"claude": svc.settings.claude_model, "openai": svc.settings.openai_model,
+                              "gemini": svc.settings.gemini_text_model}, keys=svc.PROVIDER_KEYS)
 
     @app.post("/settings")
     async def save_settings(request: Request):

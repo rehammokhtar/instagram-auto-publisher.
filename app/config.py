@@ -50,9 +50,10 @@ class Settings:
     app_secret: str = ""         # extra key for signing login cookies
     fb_page_id: str = ""         # Facebook Page linked to Instagram: needed for DMs
     auto_plan: bool = False      # server mode: create posts for empty slots every night (see app/cloud.py)
-    ai_provider: str = "claude"  # who writes: claude | openai (the Brand page can switch it)
+    ai_provider: str = "claude"  # who writes: claude | openai | gemini (the Brand page can switch it)
     openai_api_key: str = ""
     openai_model: str = "gpt-5-mini"
+    gemini_text_model: str = "gemini-flash-latest"  # writing with Gemini (same GEMINI_API_KEY)
     linkedin_client_id: str = ""
     linkedin_client_secret: str = ""
     linkedin_version: str = "202610"   # LinkedIn-Version header (YYYYMM); versions expire after about a year
@@ -106,6 +107,7 @@ def load_settings() -> Settings:
         ai_provider=(os.environ.get("AI_PROVIDER") or "claude").strip().lower(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
         openai_model=os.environ.get("OPENAI_MODEL") or "gpt-5-mini",
+        gemini_text_model=os.environ.get("GEMINI_TEXT_MODEL") or "gemini-flash-latest",
         linkedin_client_id=os.environ.get("LINKEDIN_CLIENT_ID", ""),
         linkedin_client_secret=os.environ.get("LINKEDIN_CLIENT_SECRET", ""),
         linkedin_version=os.environ.get("LINKEDIN_VERSION") or "202610",

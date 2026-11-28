@@ -50,6 +50,8 @@ app/services.py    business logic shared by both: media, posts, quality gate, pu
 app/ai.py          Claude calls (structured outputs via pydantic models, vision, web search)
 app/ai_openai.py   OpenAIContentAI: same interface on ChatGPT; overrides only _parse and research_trends_web.
                    Services.ai picks the writer (Brand page setting, else AI_PROVIDER; falls back to Claude)
+app/ai_gemini.py   GeminiContentAI: same interface on Gemini (GEMINI_API_KEY, GEMINI_TEXT_MODEL); inlines
+                   schema $refs, falls back to the older responseSchema field on HTTP 400
 app/generate.py    Gemini: images, Veo video, TTS voiceover, Lyria music
 app/instagram.py   Graph API client (publish image/carousel/reel, business discovery, hashtags, insights)
 app/reels.py       ffmpeg reel builder + Pillow text cards (Arabic RTL)
@@ -63,6 +65,7 @@ deploy/            any Debian/Ubuntu VM: setup.sh (swap, Arabic fonts, Caddy HTT
 tests/test_web.py  login, dashboard, inbox, agent chat
 tests/test_skills.py skills parsing, injection into AI calls, skills page
 tests/test_openai.py ChatGPT provider mapping and the writer switch
+tests/test_gemini.py Gemini provider: schema conversion, request shape, fallback, errors
 tests/test_channels.py LinkedIn/TikTok clients against fake APIs, cross-post flow, OAuth state
 ```
 
@@ -110,8 +113,9 @@ Done:
 
 - Web app as a social media agent: login, performance dashboard, inbox (comments + DMs) with AI
   suggestions that the owner sends by hand, agent chat, phone layout with bottom tabs, installable.
-- Switchable writing AI: Claude (default) or ChatGPT (OPENAI_API_KEY, OPENAI_MODEL=gpt-5-mini), chosen on
-  the Brand page. Manus was considered: its API runs long background agent tasks, which doesn't fit quick
+- Switchable writing AI: Claude (default), ChatGPT (OPENAI_API_KEY, OPENAI_MODEL=gpt-5-mini) or Gemini
+  (GEMINI_API_KEY, GEMINI_TEXT_MODEL=gemini-flash-latest), chosen on the Brand page. Gemini writing is
+  tested only against a fake API; verify the structured output on the first live post. Manus was considered: its API runs long background agent tasks, which doesn't fit quick
   structured writing; it could suit deep research later.
 - LinkedIn + TikTok cross-posting (More → Channels; per-post "also post on" with AI-adapted captions).
   Verify live: LinkedIn video status polling and little-text escaping, TikTok chunk upload and token refresh.

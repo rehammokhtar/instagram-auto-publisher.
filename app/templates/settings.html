@@ -18,12 +18,12 @@
 </form>
 <form class="card" method="post" action="/settings/ai">
   <h2 style="margin-top:0">🧠 مين يكتب؟</h2>
-  <p class="muted small">الـ AI اللي بيكتب الكابشن والـ hooks، بيقيّم البوستات، بيرد على الرسايل، بيحلل المنافسين والتريندات، وبيوصف الصور. الصور والفيديو والصوت فاضلين بـ Gemini.</p>
+  <p class="muted small">الـ AI اللي بيكتب الكابشن والـ hooks، بيقيّم البوستات، بيرد على الرسايل، بيحلل المنافسين والتريندات، وبيوصف الصور. الصور والفيديو والصوت فاضلين بـ Gemini. Gemini للكتابة بيستخدم نفس مفتاح GEMINI_API_KEY.</p>
   {% for key, label in providers.items() %}
   <label class="check" style="display:flex">
     <input type="radio" name="provider" value="{{ key }}" {{ 'checked' if key == current }} {{ '' if key in available else 'disabled' }}>
     {{ label }} <span class="muted small" dir="ltr">({{ models[key] }})</span>
-    {% if key not in available %}<span class="muted small">: محتاج {{ 'OPENAI_API_KEY' if key == 'openai' else 'ANTHROPIC_API_KEY' }} في .env</span>{% endif %}
+    {% if key not in available %}<span class="muted small">: محتاج {{ keys[key] }} في الإعدادات</span>{% endif %}
   </label>
   {% endfor %}
   <p><button>احفظي</button></p>

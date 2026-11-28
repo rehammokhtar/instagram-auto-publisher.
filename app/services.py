@@ -72,7 +72,8 @@ class Services:
         self.ig = ig
         self.generator = generator
 
-    PROVIDERS = {"claude": "Claude (Anthropic)", "openai": "ChatGPT (OpenAI)"}
+    PROVIDERS = {"claude": "Claude (Anthropic)", "openai": "ChatGPT (OpenAI)", "gemini": "Gemini (Google)"}
+    PROVIDER_KEYS = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
 
     @property
     def ai_provider(self) -> str:

@@ -47,8 +47,9 @@ jobs:
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      AI_PROVIDER: ${{ vars.AI_PROVIDER || 'claude' }}   # openai = ChatGPT writes
+      AI_PROVIDER: ${{ vars.AI_PROVIDER || 'claude' }}   # openai = ChatGPT, gemini = Gemini writes
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5-mini' }}
+      GEMINI_TEXT_MODEL: ${{ vars.GEMINI_TEXT_MODEL || 'gemini-flash-latest' }}
       DRIVE_FOLDER_ID: ${{ vars.DRIVE_FOLDER_ID }}
       DRY_RUN: ${{ vars.DRY_RUN }}   # empty = dry run until Instagram secrets are added
       AUTO_APPROVE: ${{ vars.AUTO_APPROVE || 'true' }}
