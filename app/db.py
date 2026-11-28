@@ -85,6 +85,16 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     ideas TEXT DEFAULT '[]',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS skills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    content TEXT NOT NULL,
+    targets TEXT DEFAULT '[]',       -- posts | replies | agent | research
+    enabled INTEGER DEFAULT 1,
+    source TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_type TEXT NOT NULL,         -- image | carousel | reel
@@ -103,7 +113,7 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 """
 
-JSON_FIELDS = {"messages", "ideas", "suggestion", "tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
+JSON_FIELDS = {"targets", "messages", "ideas", "suggestion", "tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
                "insights"}
 
 # Columns added after the first release; created on startup if an older database is missing them.

@@ -119,6 +119,8 @@ The web app is your control room, built for the phone (bottom tab bar, add it to
 | 💬 **Inbox** | Comments on your latest posts and Instagram DMs. ✨ writes a suggested reply in your tone and flags anything that needs you (prices, complaints, missing facts). Nothing is sent until you tap send. |
 | 🤖 **Agent** | Chat with Claude about your account: it sees your numbers, upcoming posts, inbox and latest research. When it suggests posts, one tap opens the studio with the idea filled in. |
 
+| 🧠 **Skills** (More → Skills) | Add playbooks the AI must follow, in the same `SKILL.md` format as Claude skills: upload a `.md` or `.zip`, paste a GitHub link, or paste the text. Pick where each one applies: writing posts (also used by the quality review), inbox replies, the agent chat, or trends and competitor research. Skills can be switched off at any time. Only the text is used; scripts inside a skill don't run. Long skills raise the cost of every AI call, so they are sent as a cached block and capped. |
+
 Login: set `APP_PASSWORD`. Every page needs it, except `/files/` (Instagram downloads post media from
 there) and `/healthz`.
 
@@ -221,6 +223,7 @@ app/
   main.py         FastAPI routes + scheduler
   auth.py         password login (signed cookie)
   analytics.py    performance dashboard numbers
+  skills.py       skills library: parse SKILL.md / .zip / GitHub links
   cloud.py        headless runner for GitHub Actions (plan, publish, approve, reject, status)
   services.py     business logic (media, posts, publishing, research)
   ai.py           Claude calls (structured outputs, vision, web search)

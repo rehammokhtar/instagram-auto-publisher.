@@ -68,6 +68,21 @@ class Services:
         self.ai = ai
         self.ig = ig
         self.generator = generator
+        self.ai.skills = self.skills_for
+
+    # ------------------------------------------------------------ skills
+
+    def skills_for(self, target: str) -> str:
+        from .skills import combine
+        rows = [s for s in self.db.query("SELECT * FROM skills WHERE enabled = 1 ORDER BY id")
+                if target in (s["targets"] or [])]
+        return combine(rows)
+
+    def add_skill(self, parsed, targets: list[str], source: str = "") -> int:
+        from .skills import TARGETS
+        targets = [t for t in targets if t in TARGETS] or ["posts"]
+        return self.db.insert("skills", name=parsed.name, description=parsed.description, content=parsed.content,
+                              targets=targets, enabled=1, source=source[:300], created_at=now_iso())
 
     # ------------------------------------------------------------ brand
 

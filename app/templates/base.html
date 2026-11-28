@@ -16,6 +16,7 @@
   <a href="/agent">الـ Agent</a>
   <a href="/posts/new">+ بوست جديد</a>
   <a href="/media">الصور</a>
+  <a href="/skills">المهارات</a>
   <a href="/trends">التريندات</a>
   <a href="/competitors">المنافسين</a>
   <a href="/settings">البراند</a>
@@ -27,6 +28,7 @@
   <a href="/posts/new" class="plus"><span>＋</span>جديد</a>
   <a href="/inbox"><span>💬</span>الرسايل</a>
   <a href="/agent"><span>🤖</span>الـ Agent</a>
+  <a href="/more"><span>☰</span>المزيد</a>
 </nav>
 <main>
   {% if settings.dry_run %}<div class="banner">⚠️ <b>Dry run</b>: مفيش نشر حقيقي. ضيفي <code>IG_USER_ID</code> و<code>IG_ACCESS_TOKEN</code> في <code>.env</code> وخلي <code>DRY_RUN=false</code>.</div>{% endif %}
@@ -48,6 +50,8 @@
   // Highlight the current page in the menus.
   document.querySelectorAll('nav a').forEach(a => { const h = a.getAttribute('href');
     if (h === location.pathname || (h !== '/' && location.pathname.startsWith(h))) a.classList.add('here'); });
+  if (!document.querySelector('nav.bottom a.here') && location.pathname !== '/' && !location.pathname.startsWith('/posts'))
+    document.querySelector('nav.bottom a[href="/more"]')?.classList.add('here');
   // Show stored UTC times in local time.
   document.querySelectorAll('[data-utc]').forEach(e => { const d = new Date(e.dataset.utc); if (!isNaN(d)) e.textContent = d.toLocaleString(); });
 </script>

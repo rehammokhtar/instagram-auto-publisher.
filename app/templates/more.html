@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}المزيد{% endblock %}
+{% block content %}
+<h1>المزيد</h1>
+<div class="menu">
+  <a class="card" href="/media">🖼️ <b>الصور والفيديوهات</b><span class="muted small">المكتبة وفولدر الموافقات</span></a>
+  <a class="card" href="/skills">🧠 <b>المهارات</b><span class="muted small">تعليمات بيمشي عليها الـ AI</span></a>
+  <a class="card" href="/trends">🔥 <b>التريندات</b><span class="muted small">إيه اللي شغال دلوقتي</span></a>
+  <a class="card" href="/competitors">🕵️ <b>المنافسين</b><span class="muted small">تحليل وبوستات فيرال</span></a>
+  <a class="card" href="/settings">🎨 <b>البراند</b><span class="muted small">الاسم، الجمهور، الأسلوب</span></a>
+</div>
+{% if settings.app_password %}<form method="post" action="/logout"><button class="ghost">خروج</button></form>{% endif %}
+{% endblock %}

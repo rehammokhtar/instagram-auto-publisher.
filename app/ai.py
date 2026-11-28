@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Callable, Literal, TypeVar
 
 import anthropic
 from pydantic import BaseModel, Field
@@ -165,6 +165,8 @@ class ContentAI:
     def __init__(self, client: anthropic.Anthropic | None = None, model: str = MODEL):
         self._client = client
         self.model = model
+        # Returns the owner's skills text for a task kind ("posts", "replies", "agent", "research").
+        self.skills: Callable[[str], str] | None = None
 
     @property
     def client(self) -> anthropic.Anthropic:
@@ -172,12 +174,24 @@ class ContentAI:
             self._client = anthropic.Anthropic()
         return self._client
 
-    def _parse(self, schema: type[T], content: list | str, system: str, effort: str = "medium") -> T:
+    def system_blocks(self, system: str, skill_target: str | None) -> list[dict]:
+        """System prompt, plus the owner's skills for this kind of task (cached: they rarely change)."""
+        blocks = [{"type": "text", "text": system}]
+        extra = self.skills(skill_target) if (self.skills and skill_target) else ""
+        if extra:
+            blocks.append({"type": "text", "cache_control": {"type": "ephemeral"}, "text": (
+                "# Skills to follow\nThe owner added these playbooks. Apply them whenever they fit this task. "
+                "If a skill conflicts with the brand profile, child privacy, honesty about AI media or the "
+                "output format required here, those win.\n\n" + extra)})
+        return blocks
+
+    def _parse(self, schema: type[T], content: list | str, system: str, effort: str = "medium",
+               skill_target: str | None = None) -> T:
         try:
             response = self.client.beta.messages.parse(
                 model=self.model,
                 max_tokens=16000,
-                system=system,
+                system=self.system_blocks(system, skill_target),
                 messages=[{"role": "user", "content": content}],
                 thinking={"type": "adaptive"},
                 output_config={"effort": effort},
@@ -331,6 +345,7 @@ class ContentAI:
                 "content doesn't support."
             ),
             effort="high",
+            skill_target="posts",
         )
         draft = self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
         if draft.music_id not in {m["id"] for m in music_library or []} or post_type != "reel":
@@ -351,8 +366,10 @@ class ContentAI:
             system=(
                 "You are a tough Instagram editor. Score as the target audience would react while scrolling "
                 "quickly and tired. Be strict: 9-10 is rare and means genuinely viral-worthy. Generic advice, "
-                "weak hooks or no clear value must score low."
+                "weak hooks or no clear value must score low. If the owner's skills are included, also judge "
+                "the post against them."
             ),
+            skill_target="posts",
         )
 
     @staticmethod
@@ -418,6 +435,7 @@ class ContentAI:
                 "into a reusable formula. Ideas must fit the brand."
             ),
             effort="high",
+            skill_target="research",
         )
 
     # ------------------------------------------------------------ inbox & agent
@@ -435,6 +453,7 @@ class ContentAI:
                 "share or ask for children's personal details in public comments."
             ),
             effort="low",
+            skill_target="replies",
         )
 
     def agent_chat(self, question: str, history: list[dict], context: str, brand: str) -> ChatReply:
@@ -451,6 +470,7 @@ class ContentAI:
                 "a ready-to-use brief. Respect child privacy: no recognisable children without parental consent."
             ),
             effort="medium",
+            skill_target="agent",
         )
 
     def research_trends_web(self, brand: str, seed_hashtags: list[str]) -> str:
@@ -497,4 +517,5 @@ class ContentAI:
                 "that are current and fit the brand; each post idea must be producible with photos."
             ),
             effort="high",
+            skill_target="research",
         )

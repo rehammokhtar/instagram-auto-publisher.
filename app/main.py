@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import analytics
+from . import skills as skills_mod
 from .ai import AIError, ContentAI
 from .auth import COOKIE, SESSION_DAYS, Auth, login_page, redirect_to_login
 from .config import load_settings
@@ -276,6 +277,69 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         with svc.db.connect() as conn:
             conn.execute("DELETE FROM chat_messages")
         return back("/agent", msg="اتمسحت ✓")
+
+    # ------------------------------------------------------------ skills & more
+
+    @app.get("/more")
+    def more_page(request: Request):
+        return render(request, "more.html")
+
+    @app.get("/skills")
+    def skills_page(request: Request):
+        rows = svc.db.query("SELECT * FROM skills ORDER BY id")
+        usage = {t: sum(len(r["content"]) for r in rows if r["enabled"] and t in (r["targets"] or []))
+                 for t in skills_mod.TARGETS}
+        return render(request, "skills.html", skills=rows, targets=skills_mod.TARGETS, usage=usage,
+                      limit=skills_mod.MAX_TARGET_CHARS)
+
+    @app.post("/skills")
+    async def add_skill(request: Request):
+        form = await request.form()
+        targets = form.getlist("targets")
+        upload, url, text = form.get("file"), str(form.get("url") or "").strip(), str(form.get("text") or "")
+        try:
+            if upload is not None and getattr(upload, "filename", ""):
+                data = await upload.read()
+                name = upload.filename
+                parsed = (skills_mod.parse_zip(data) if name.lower().endswith(".zip") else
+                          skills_mod.parse_markdown(data.decode("utf-8", errors="replace"),
+                                                    fallback_name=name.rsplit(".", 1)[0]))
+                source = name
+            elif url:
+                parsed, source = skills_mod.fetch(url), url
+            elif text.strip():
+                parsed, source = skills_mod.parse_markdown(text), ""
+            else:
+                return back("/skills", err="ارفعي ملف أو حطي لينك أو الصقي النص")
+        except skills_mod.SkillError as e:
+            return back("/skills", err=str(e))
+        svc.add_skill(parsed, targets, source)
+        return back("/skills", msg=f"المهارة «{parsed.name}» اتضافت ✓")
+
+    @app.post("/skills/{sid}/toggle")
+    def toggle_skill(sid: int):
+        s = svc.db.get("skills", sid)
+        if s:
+            svc.db.update("skills", sid, enabled=0 if s["enabled"] else 1)
+        return back("/skills")
+
+    @app.post("/skills/{sid}/edit")
+    async def edit_skill(request: Request, sid: int):
+        form = await request.form()
+        content = str(form.get("content") or "").strip()
+        if not content:
+            return back("/skills", err="التعليمات فاضية")
+        if len(content) > skills_mod.MAX_SKILL_CHARS:
+            return back("/skills", err="المهارة طويلة أوي")
+        targets = [t for t in form.getlist("targets") if t in skills_mod.TARGETS] or ["posts"]
+        svc.db.update("skills", sid, name=str(form.get("name") or "skill").strip()[:80], content=content,
+                      targets=targets)
+        return back("/skills", msg="اتحفظت ✓")
+
+    @app.post("/skills/{sid}/delete")
+    def delete_skill(sid: int):
+        svc.db.delete("skills", sid)
+        return back("/skills", msg="اتمسحت")
 
     # ------------------------------------------------------------ settings
 

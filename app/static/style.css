@@ -63,3 +63,8 @@ a.stat{text-decoration:none;color:inherit}.stat.alert{border-color:var(--accent)
 .ask textarea{min-height:48px}.suggestion-q{width:100%;text-align:start;margin:4px 0}
 .btn.small,button.small{padding:5px 10px;font-size:.85rem}
 main.login{max-width:380px;padding-top:12vh}
+
+.menu{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));margin-bottom:16px}
+.menu .card{display:flex;flex-direction:column;gap:2px;margin:0;text-decoration:none;color:inherit;font-size:1.05rem}
+.card.off{opacity:.6}label.check{display:inline-flex;gap:6px;align-items:center;font-weight:400;margin:4px 8px 4px 0}
+details>summary{cursor:pointer}input[type=file]{width:100%}

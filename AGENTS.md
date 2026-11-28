@@ -41,6 +41,8 @@ Always run the tests before committing. They must stay green.
 app/main.py        FastAPI routes + in-process scheduler (web UI mode)
 app/auth.py        password login: APP_PASSWORD, signed cookie; /files and /healthz stay public
 app/analytics.py   dashboard numbers from synced tables (ig_media, account_stats); no API calls
+app/skills.py      skills library; ContentAI.system_blocks() adds enabled skills per task kind
+                   (posts, replies, agent, research) as a cached system block
 app/cloud.py       headless runner for GitHub Actions: plan, publish, approve, reject, status, prune
 app/services.py    business logic shared by both: media, posts, quality gate, publishing, research
 app/ai.py          Claude calls (structured outputs via pydantic models, vision, web search)
@@ -54,6 +56,7 @@ tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagra
 .github/workflows/ publisher.yml (scheduled publishing), tests.yml (CI)
 deploy/            Google Cloud free VM: setup.sh (swap, Caddy HTTPS via sslip.io, systemd), update.sh, guide
 tests/test_web.py  login, dashboard, inbox, agent chat
+tests/test_skills.py skills parsing, injection into AI calls, skills page
 ```
 
 ## Rules
@@ -71,6 +74,8 @@ tests/test_web.py  login, dashboard, inbox, agent chat
    send. Never put children's personal details in public replies.
 6. **Login.** Every new route is behind the login automatically (middleware in `main.py`). Don't add
    routes to `OPEN_PREFIXES` in `auth.py` unless Instagram itself must reach them.
+7. **Skills never override safety.** The skills block tells the model that brand, child privacy, AI
+   disclosure and the required output format win over any skill. Keep that sentence when editing prompts.
 
 **Conventions:**
 - User-facing text (UI and error messages people see) is in **Egyptian Arabic**. Code, comments, logs and
@@ -97,6 +102,8 @@ Done:
 
 - Web app as a social media agent: login, performance dashboard, inbox (comments + DMs) with AI
   suggestions that the owner sends by hand, agent chat, phone layout with bottom tabs, installable.
+- Skills library (More → Skills): owner-added SKILL.md playbooks applied per task kind; phone "More" tab
+  reaches Images, Skills, Trends, Competitors and Brand.
 - Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan
   in the web app's scheduler. Run either the server or the GitHub publisher, never both (double posts).
 
