@@ -108,6 +108,70 @@ decides per post and per reel scene: use a real photo/clip from the library, or 
 Photos for feed posts are converted to 1080×1350 (4:5) with a blurred fill, because Instagram rejects
 feed photos taller than 4:5.
 
+## Run it on GitHub Actions (no computer needs to stay on)
+
+`.github/workflows/publisher.yml` runs the app on GitHub's servers:
+
+| When | What |
+|---|---|
+| Every 30 minutes | Publishes approved posts whose time has come. |
+| Every night (04:17 Cairo) | Imports new photos/videos from the approved Drive folder, updates insights, refreshes trends and competitor research once a week, and creates posts for the empty slots of the next 7 days. |
+| By hand, from the GitHub app or a phone browser | **Actions → Instagram publisher → Run workflow**: `status`, `approve` (optionally with a new time), `reject`, `plan`, `publish`. |
+
+Each run's **Summary** page lists the upcoming posts with their number, time, score and first line, so you
+can review from your phone. Posts that pass the quality gate are approved automatically (`AUTO_APPROVE`,
+on by default here). Weaker ones show "needs approval": run `approve` with their number, or `reject` to
+delete one so the next night fills the slot again.
+
+**How it works without a server:** the database and created media are saved **encrypted** (AES-256, key =
+your `STATE_KEY` secret) on a `publisher-state` branch, which is replaced on every save so it never grows.
+Photos from the Drive folder aren't saved, they are downloaded again when a post needs them. Instagram has to
+download each photo/video from a public link, so while publishing the runner opens a temporary Cloudflare
+link (free, no account) that serves **only the files of the post being published**, and closes it a few
+minutes later.
+
+### Setup (once, about 15 minutes)
+
+1. Merge this workflow into the repository's default branch. GitHub only runs schedules from there.
+2. **Settings → Secrets and variables → Actions → Secrets**, add:
+   - `STATE_KEY`: a long random password (20+ characters). Save a copy: without it the saved data can't be read.
+   - `ANTHROPIC_API_KEY`
+   - `IG_USER_ID`, `IG_ACCESS_TOKEN` (see "Connecting Instagram"; you don't need `PUBLIC_BASE_URL` or ngrok)
+   - `GEMINI_API_KEY` (optional: created images, voiceover, music)
+   - `GOOGLE_SERVICE_ACCOUNT_JSON`: the whole content of the service account JSON key (optional: approved Drive folder)
+3. Same page, **Variables** tab (all optional):
+
+   | Variable | Default | Meaning |
+   |---|---|---|
+   | `DRIVE_FOLDER_ID` | | approved Drive folder |
+   | `POST_DAYS` | `sat,mon,wed` | posting days |
+   | `POST_TIMES` | `19:30` | posting times, comma separated |
+   | `POST_TIMEZONE` | `Africa/Cairo` | zone of the times above |
+   | `POST_TYPES` | `reel,carousel,image` | rotation when an idea doesn't name a format |
+   | `MAX_NEW_POSTS` | `3` | most posts created per night (cost control) |
+   | `PLAN_DAYS` | `7` | how far ahead to fill |
+   | `TREND_HASHTAGS` | | seed hashtags for weekly trends research |
+   | `COMPETITORS` | | competitor usernames for weekly analysis |
+   | `BRAND_NAME`, `BRAND_REGION` | | brand details; the rest starts from the nursery preset |
+   | `AUTO_APPROVE` | `true` | `false` = every post waits for `approve` |
+   | `DRY_RUN` | dry run until Instagram secrets exist | `true` = never really publish |
+
+4. Run **plan** once by hand, open its Summary, and check the posts. Then let the schedule take over.
+
+Good to know:
+- **Cost:** GitHub Actions is free for public repositories. The Claude and Gemini APIs are billed per use:
+  about one post per slot, capped by `MAX_NEW_POSTS`.
+- **Privacy:** this repository is public. Saved data is encrypted, but **Actions logs and summaries are
+  public**: they show captions, times and error messages. Making the repository private hides them. Private
+  repositories get 2,000 free Actions minutes a month, so change the publish schedule to hourly
+  (`"7 * * * *"`).
+- GitHub can start scheduled runs 5–30 minutes late, so posts go out a little after their slot.
+- GitHub pauses schedules in a repository with no commits for 60 days; re-enable them from the Actions tab.
+- An Instagram access token from a long-lived user token expires after about 60 days. A Page access token
+  generated from a long-lived user token doesn't expire. When the token expires, publishing fails with a
+  clear error in the Summary: update the `IG_ACCESS_TOKEN` secret.
+- The web UI and the cloud runner keep separate data. Use one or the other for publishing.
+
 ## Workflow
 
 1. **Brand page:** describe your brand, audience, tone and language.
@@ -121,12 +185,14 @@ feed photos taller than 4:5.
 ```
 app/
   main.py         FastAPI routes + scheduler
+  cloud.py        headless runner for GitHub Actions (plan, publish, approve, reject, status)
   services.py     business logic (media, posts, publishing, research)
   ai.py           Claude calls (structured outputs, vision, web search)
   instagram.py    Graph API client (publish image/carousel/reel, business discovery, hashtags)
   reels.py        ffmpeg reel builder + Pillow text cards
   db.py           SQLite
   templates/      Arabic RTL UI
+.github/workflows/publisher.yml   scheduled cloud runs with encrypted saved state
 tests/            pytest (Claude and Instagram mocked; the reel is really rendered)
 ```
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -25,7 +26,8 @@ from .db import Database, now_iso
 from .generate import GenerationError, MediaGenerator
 from .instagram import InstagramClient, InstagramError
 from .reels import VIDEO_EXT, ReelError, Scene, build_reel, extract_frames, probe_duration
-from .sources import DriveSource, FolderSource, MediaSource, SourceError, service_account_token_provider
+from .sources import (DriveSource, FolderSource, MediaSource, RemoteFile, SourceError,
+                      service_account_token_provider)
 
 log = logging.getLogger(__name__)
 
@@ -109,17 +111,10 @@ class Services:
         # Instagram only accepts JPEG for image posts, so normalise everything on upload.
         filename = f"{uuid.uuid4().hex}.jpg"
         path = self.settings.media_dir / filename
-        tmp = path.with_suffix(".upload")
-        tmp.write_bytes(data)
         try:
-            with Image.open(tmp) as img:
-                img = ImageOps.exif_transpose(img).convert("RGB")
-                img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-                img.save(path, "JPEG", quality=92)
+            save_jpeg(data, path)
         except Exception as e:  # PIL raises many types for bad files
             raise ServiceError(f"Could not read image {original_name}: {e}") from e
-        finally:
-            tmp.unlink(missing_ok=True)
 
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="image",
                                   description="", tags=[], created_at=now_iso(), **origin)
@@ -231,6 +226,40 @@ class Services:
         if result["added"] or result["removed"] or result["errors"]:
             log.info("Folder sync: %s", result)
         return result
+
+    def ensure_local(self, media_ids, sources: list[MediaSource] | None = None) -> None:
+        """Re-download files that came from an approved folder but aren't on disk.
+
+        The cloud runner keeps only the database and created files between runs; photos and videos from
+        the approved folder are fetched again when a post needs them. Locally this is a no-op.
+        """
+        missing = []
+        for mid in {int(i) for i in media_ids if i}:
+            m = self.db.get("media", mid)
+            if m and m.get("source_key") and not (self.settings.media_dir / m["filename"]).exists():
+                missing.append(m)
+        if not missing:
+            return
+        by_name = {s.name: s for s in (self.media_sources() if sources is None else sources)}
+        for m in missing:
+            src = by_name.get(m["source"])
+            if not src:
+                raise ServiceError(f"{m['original_name'] or m['filename']}: approved folder is not configured")
+            try:
+                data = src.read(RemoteFile(key=m["source_key"], name=m["filename"], size=0))
+            except (SourceError, OSError) as e:  # e.g. the file was removed from the approved folder
+                raise ServiceError(f"{m['original_name'] or m['filename']}: {e}") from e
+            path = self.settings.media_dir / m["filename"]
+            if m["kind"] == "image":
+                save_jpeg(data, path)  # same normalisation add_media did
+            else:
+                path.write_bytes(data)
+
+    def post_media_ids(self, post: dict) -> set[int]:
+        ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
+        if post.get("audio_id"):
+            ids.add(post["audio_id"])
+        return ids
 
     def remove_media(self, media_id: int) -> None:
         m = self.db.get("media", media_id)
@@ -415,6 +444,7 @@ class Services:
 
     def render_reel(self, post_id: int) -> str:
         post = self.db.get("posts", post_id)
+        self.ensure_local(self.post_media_ids(post))
         scenes, notes = [], []
         voice_on = bool(post.get("voiceover_on")) and self.generator is not None
         for s in post["reel_scenes"]:
@@ -452,9 +482,7 @@ class Services:
         self.db.update("posts", post_id, status="approved", scheduled_at=when, error=None)
 
     def uses_generated_media(self, post: dict) -> bool:
-        ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
-        if post.get("audio_id"):
-            ids.add(post["audio_id"])
+        ids = self.post_media_ids(post)
         if not ids:
             return False
         marks = ",".join("?" * len(ids))
@@ -487,6 +515,8 @@ class Services:
             raise ServiceError("Post is not approved or is already being published")
         post = self.db.get("posts", post_id)
         try:
+            if post["post_type"] != "reel":
+                self.ensure_local(post["media_ids"])
             caption = self.full_caption(post)
             urls, stills = [], []  # stills: JPEG for each item (video -> its thumbnail), used as reel cover
             for mid in post["media_ids"]:
@@ -567,6 +597,14 @@ class Services:
         report["seed_hashtags"] = seed_hashtags
         self.db.insert("reports", kind="trends", data=report, created_at=now_iso())
         return report
+
+
+def save_jpeg(data: bytes, path: Path) -> None:
+    """Instagram only accepts JPEG for image posts: upright, RGB, at most MAX_IMAGE_SIDE px."""
+    with Image.open(io.BytesIO(data)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+        img.save(path, "JPEG", quality=92)
 
 
 def normalize_time(value: str, tz_offset_minutes: int | None = None) -> str:
