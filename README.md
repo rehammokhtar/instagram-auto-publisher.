@@ -180,6 +180,22 @@ Good to know:
 4. **New post:** generate a post, review or edit it (editing reel text re-renders the video), then approve and schedule it.
 5. The scheduler checks every minute and publishes any approved post whose time has come.
 
+## Working on it with any AI tool or account
+
+Everything an assistant needs is in the repository, not in a chat history:
+
+- **`AGENTS.md`** has the overview, commands, rules and current status. Codex, Cursor, GitHub Copilot, Jules
+  and most other tools read it automatically. `CLAUDE.md` (Claude Code, any account) and `GEMINI.md`
+  (Gemini CLI) just point to it, and `.github/copilot-instructions.md` does the same for Copilot.
+- **Tests run on GitHub** for every push and pull request (`.github/workflows/tests.yml`), so you can see
+  whether a change from any tool broke something: look for the green check or red cross.
+- **GitHub Codespaces / dev containers:** `.devcontainer/` sets up Python, ffmpeg and the dependencies in
+  one click (Code → Codespaces), from any browser.
+
+To start with a new tool: connect it to this GitHub repository, ask it to "read AGENTS.md", then give it the
+task. Ask it to work on a branch and open a pull request. Merge only when the tests are green.
+Keys and tokens stay in `.env` (local) or GitHub secrets, never in the code.
+
 ## Project layout
 
 ```
