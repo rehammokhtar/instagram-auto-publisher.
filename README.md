@@ -123,8 +123,14 @@ The web app is your control room, built for the phone (bottom tab bar, add it to
 
 | 🔁 **Claude or ChatGPT** (Brand page → "Who writes?") | Choose the AI that writes captions and hooks, scores posts, replies in the inbox, runs the agent chat, analyses competitors and trends, and describes photos. Claude is the default. For ChatGPT, add `OPENAI_API_KEY`; the model is `OPENAI_MODEL`, default `gpt-5-mini`, which is much cheaper per post. Both use the same prompts, answer formats, quality gate and skills, so you can switch back at any time. Images, video, voice and music stay on Gemini. If the chosen AI's key is removed, the app falls back to Claude. |
 
+| 🔗 **LinkedIn & TikTok** (More → Channels) | Connect each account once. On any post, tap "+ make a LinkedIn / TikTok version": the AI rewrites the caption for that platform (LinkedIn professional, TikTok short and punchy), you can edit it, and it goes out right after the Instagram post. A failure there never blocks Instagram. **LinkedIn:** image, multi-image and video posts on your own profile; company pages need LinkedIn's approval, then set `LINKEDIN_ORG_ID`. Logins last 60 days. **TikTok:** reels only. Until TikTok audits your app, it posts only to a private account (up to 5 users a day). You pick who can see each video from the options TikTok gives; there's no default, as TikTok requires. Logins refresh automatically. Connecting needs the web app online (the login comes back to `PUBLIC_BASE_URL`). |
+| 🏷️ **App name** | Set it on the Brand page; it shows in the header and the browser tab. |
+
 Login: set `APP_PASSWORD`. Every page needs it, except `/files/` (Instagram downloads post media from
 there) and `/healthz`.
+
+**Other clouds:** [`deploy/ANY_CLOUD.md`](deploy/ANY_CLOUD.md) covers Oracle, Hetzner, DigitalOcean,
+AWS Lightsail, container hosts (Dockerfile), and moving your data between servers.
 
 **Putting it online for free:** follow [`deploy/GOOGLE_CLOUD.md`](deploy/GOOGLE_CLOUD.md). It uses a Google Cloud
 e2-micro server (free tier), HTTPS through Caddy, and a free `sslip.io` address. One script (`deploy/setup.sh`)
@@ -230,12 +236,13 @@ app/
   services.py     business logic (media, posts, publishing, research)
   ai.py           Claude calls (structured outputs, vision, web search)
   ai_openai.py    the same functions on ChatGPT (OpenAI Responses API)
+  channels.py     LinkedIn (Posts/Images/Videos API) and TikTok (Content Posting API) clients + logins
   instagram.py    Graph API client (publish image/carousel/reel, business discovery, hashtags)
   reels.py        ffmpeg reel builder + Pillow text cards
   db.py           SQLite
   templates/      Arabic RTL UI
 .github/workflows/publisher.yml   scheduled cloud runs with encrypted saved state
-deploy/           Google Cloud free server: setup.sh, update.sh, GOOGLE_CLOUD.md
+deploy/           any cloud: setup.sh, update.sh, GOOGLE_CLOUD.md, ANY_CLOUD.md (+ Dockerfile, docker-compose.yml)
 tests/            pytest (Claude and Instagram mocked; the reel is really rendered)
 ```
 

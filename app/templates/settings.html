@@ -4,6 +4,7 @@
 <form class="card" method="post">
   <p class="muted">الـ AI بيستخدم البيانات دي في كل كابشن وتحليل.
   {% if not saved %}<br><b>👶 دي بيانات مبدئية لحضانة أطفال. عدليها على حضانتك واضغطي حفظ.</b>{% endif %}</p>
+  <label>اسم الأبلكيشن (بيظهر فوق وفي التاب)</label><input type="text" name="app_name" value="{{ brand.app_name }}" placeholder="Auto-Publisher">
   <label>اسم البراند</label><input type="text" name="brand_name" value="{{ brand.brand_name }}">
   <label>المجال / بنبيع إيه</label><textarea name="niche">{{ brand.niche }}</textarea>
   <label>الجمهور المستهدف</label><textarea name="audience">{{ brand.audience }}</textarea>

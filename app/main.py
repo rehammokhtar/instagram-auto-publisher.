@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import analytics
+from . import channels as channels_mod
 from . import skills as skills_mod
 from .ai import AIError, ContentAI
 from .auth import COOKIE, SESSION_DAYS, Auth, login_page, redirect_to_login
@@ -33,8 +34,8 @@ log = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE = Path(__file__).parent
-BRAND_FIELDS = ["brand_name", "niche", "audience", "tone", "language", "region", "pillars", "goal", "contact"]
-USER_ERRORS = (AIError, ServiceError, InstagramError)
+BRAND_FIELDS = ["app_name", "brand_name", "niche", "audience", "tone", "language", "region", "pillars", "goal", "contact"]
+USER_ERRORS = (AIError, ServiceError, InstagramError, channels_mod.ChannelError)
 
 
 def build_services() -> Services:
@@ -145,7 +146,8 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
     templates = Jinja2Templates(directory=BASE / "templates")
 
     def render(request: Request, name: str, **ctx):
-        ctx.update(settings=svc.settings, msg=request.query_params.get("msg"),
+        ctx.update(settings=svc.settings, app_name=svc.db.get_setting("app_name") or "Auto-Publisher",
+                   msg=request.query_params.get("msg"),
                    err=request.query_params.get("err"))
         return templates.TemplateResponse(request, name, ctx)
 
@@ -288,6 +290,130 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
             return back("/settings", err="الـ AI ده مش متوصل. ضيفي المفتاح بتاعه في .env الأول.")
         svc.db.set_setting("ai_provider", provider)
         return back("/settings", msg=f"الكتابة دلوقتي بـ {svc.PROVIDERS[provider]} ✓")
+
+    # ------------------------------------------------------------ LinkedIn & TikTok
+
+    def redirect_uri(platform: str) -> str:
+        return f"{svc.settings.public_base_url.rstrip('/')}/connect/{platform}/callback"
+
+    def new_state(platform: str) -> str:
+        import secrets
+        state = secrets.token_urlsafe(24)
+        svc.db.set_setting(f"oauth_state_{platform}", state)
+        return state
+
+    def state_ok(platform: str, state: str) -> bool:
+        import hmac
+        expected = svc.db.get_setting(f"oauth_state_{platform}")
+        svc.db.set_setting(f"oauth_state_{platform}", "")
+        return bool(expected) and hmac.compare_digest(expected, state or "")
+
+    @app.get("/channels")
+    def channels_page(request: Request):
+        s = svc.settings
+        rows = {p: svc.channel(p) for p in channels_mod.PLATFORMS}
+        return render(request, "channels.html", channels=rows, platforms=channels_mod.PLATFORMS,
+                      ready={"linkedin": bool(s.linkedin_client_id and s.linkedin_client_secret),
+                             "tiktok": bool(s.tiktok_client_key and s.tiktok_client_secret)},
+                      redirect={p: redirect_uri(p) for p in channels_mod.PLATFORMS}, now=datetime.now().timestamp())
+
+    @app.get("/connect/linkedin")
+    def connect_linkedin():
+        s = svc.settings
+        if not s.linkedin_client_id:
+            return back("/channels", err="ضيفي LINKEDIN_CLIENT_ID و LINKEDIN_CLIENT_SECRET الأول")
+        return RedirectResponse(channels_mod.linkedin_auth_url(s.linkedin_client_id, redirect_uri("linkedin"),
+                                                               new_state("linkedin"), bool(s.linkedin_org_id)))
+
+    @app.get("/connect/linkedin/callback")
+    def linkedin_callback(code: str = "", state: str = "", error_description: str = ""):
+        if error_description or not code:
+            return back("/channels", err=f"LinkedIn: {error_description or 'اتلغى'}")
+        if not state_ok("linkedin", state):
+            return back("/channels", err="الربط انتهت صلاحيته، جربي تاني")
+        s = svc.settings
+        try:
+            auth = channels_mod.linkedin_exchange(code, s.linkedin_client_id, s.linkedin_client_secret,
+                                                  redirect_uri("linkedin"))
+        except channels_mod.ChannelError as e:
+            return back("/channels", err=str(e))
+        svc.save_channel("linkedin", auth["name"], auth)
+        return back("/channels", msg=f"LinkedIn اتربط ✓ ({auth['name']})")
+
+    @app.get("/connect/tiktok")
+    def connect_tiktok():
+        s = svc.settings
+        if not s.tiktok_client_key:
+            return back("/channels", err="ضيفي TIKTOK_CLIENT_KEY و TIKTOK_CLIENT_SECRET الأول")
+        return RedirectResponse(channels_mod.tiktok_auth_url(s.tiktok_client_key, redirect_uri("tiktok"),
+                                                             new_state("tiktok")))
+
+    @app.get("/connect/tiktok/callback")
+    def tiktok_callback(code: str = "", state: str = "", error_description: str = ""):
+        if error_description or not code:
+            return back("/channels", err=f"TikTok: {error_description or 'اتلغى'}")
+        if not state_ok("tiktok", state):
+            return back("/channels", err="الربط انتهت صلاحيته، جربي تاني")
+        s = svc.settings
+        try:
+            auth = channels_mod.tiktok_token(s.tiktok_client_key, s.tiktok_client_secret, code=code,
+                                             redirect_uri=redirect_uri("tiktok"))
+            svc.save_channel("tiktok", "TikTok", auth)
+            info = svc.tiktok_client().creator_info()
+            svc.save_channel("tiktok", info.get("creator_nickname") or info.get("creator_username") or "TikTok", auth)
+        except channels_mod.ChannelError as e:
+            return back("/channels", err=str(e))
+        return back("/channels", msg="TikTok اتربط ✓")
+
+    @app.post("/channels/{platform}/disconnect")
+    def disconnect_channel(platform: str):
+        with svc.db.connect() as conn:
+            conn.execute("DELETE FROM channels WHERE platform = ?", (platform,))
+        return back("/channels", msg="اتفصل")
+
+    @app.post("/posts/{post_id}/crosspost/{platform}")
+    async def add_crosspost(request: Request, post_id: int, platform: str):
+        form = await request.form()
+        opts = {k: str(form.get(k)) for k in ("privacy_level",) if form.get(k)}
+        opts.update({k: True for k in ("disable_comment", "disable_duet", "disable_stitch") if form.get(k)})
+        try:
+            svc.add_crosspost(post_id, platform, opts)
+        except USER_ERRORS as e:
+            return back(f"/posts/{post_id}", err=str(e))
+        return back(f"/posts/{post_id}#channels", msg="الكابشن اتكتب للمنصة. راجعيه ✓")
+
+    @app.post("/crossposts/{cid}/edit")
+    async def edit_crosspost(request: Request, cid: int):
+        cp = svc.db.get("crossposts", cid)
+        if not cp:
+            return back("/", err="مش موجود")
+        form = await request.form()
+        opts = dict(cp["options"] or {})
+        if form.get("privacy_level") is not None:
+            opts["privacy_level"] = str(form.get("privacy_level"))
+        for k in ("disable_comment", "disable_duet", "disable_stitch"):
+            opts[k] = bool(form.get(k))
+        opts["hashtags"] = [h.strip().lstrip("#") for h in str(form.get("hashtags", "")).split() if h.strip()]
+        svc.db.update("crossposts", cid, caption=str(form.get("caption") or cp["caption"]).strip(), options=opts)
+        return back(f"/posts/{cp['post_id']}#channels", msg="اتحفظ ✓")
+
+    @app.post("/crossposts/{cid}/publish")
+    def publish_crosspost(cid: int):
+        cp = svc.db.get("crossposts", cid)
+        if not cp:
+            return back("/", err="مش موجود")
+        try:
+            remote = svc.publish_crosspost(cid)
+        except USER_ERRORS as e:
+            return back(f"/posts/{cp['post_id']}#channels", err=str(e))
+        return back(f"/posts/{cp['post_id']}#channels", msg=f"اتنشر ✓ ({remote})")
+
+    @app.post("/crossposts/{cid}/delete")
+    def delete_crosspost(cid: int):
+        cp = svc.db.get("crossposts", cid)
+        if cp and cp["status"] != "published":
+            svc.db.delete("crossposts", cid)
+        return back(f"/posts/{cp['post_id'] if cp else ''}#channels")
 
     # ------------------------------------------------------------ skills & more
 
@@ -452,7 +578,19 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         if not post:
             return back("/", err="البوست مش موجود")
         media = {m["id"]: m for m in svc.visual_media()}
+        crossposts = {c["platform"]: c for c in svc.db.query("SELECT * FROM crossposts WHERE post_id = ?",
+                                                              (post_id,))}
+        connected = [p for p in channels_mod.PLATFORMS if svc.channel(p)]
+        tiktok_privacy, tiktok_err = [], ""
+        if "tiktok" in connected and post["post_type"] == "reel" and \
+                crossposts.get("tiktok", {}).get("status") != "published":
+            try:  # TikTok requires showing the creator's current options; the owner must pick one
+                tiktok_privacy = svc.tiktok_client().creator_info().get("privacy_level_options") or []
+            except channels_mod.ChannelError as e:
+                tiktok_err = str(e)
         return render(request, "post_detail.html", post=post, media=media, audios=svc.audios(),
+                      crossposts=crossposts, connected=connected, platforms=channels_mod.PLATFORMS,
+                      tiktok_privacy=tiktok_privacy, tiktok_err=tiktok_err,
                       can_voice=bool(svc.generator),
                       full_caption=svc.full_caption(post), uses_ai_media=svc.uses_generated_media(post))
 

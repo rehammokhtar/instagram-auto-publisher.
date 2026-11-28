@@ -95,6 +95,26 @@ CREATE TABLE IF NOT EXISTS skills (
     source TEXT DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS channels (    -- connected extra platforms (one account each)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform TEXT NOT NULL UNIQUE,   -- linkedin | tiktok
+    name TEXT,
+    auth TEXT NOT NULL,              -- tokens and ids (JSON)
+    connected_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS crossposts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    caption TEXT NOT NULL,
+    options TEXT DEFAULT '{}',       -- e.g. TikTok privacy_level chosen by the owner
+    status TEXT NOT NULL DEFAULT 'pending', -- pending | publishing | published | failed
+    remote_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    UNIQUE(post_id, platform)
+);
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_type TEXT NOT NULL,         -- image | carousel | reel
@@ -113,7 +133,7 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 """
 
-JSON_FIELDS = {"targets", "messages", "ideas", "suggestion", "tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
+JSON_FIELDS = {"auth", "options", "targets", "messages", "ideas", "suggestion", "tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
                "insights"}
 
 # Columns added after the first release; created on startup if an older database is missing them.

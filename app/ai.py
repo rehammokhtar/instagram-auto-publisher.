@@ -152,6 +152,11 @@ class ReplySuggestion(BaseModel):
     note: str = Field(default="", description="One short line for the owner, e.g. which fact is missing")
 
 
+class AdaptedCaption(BaseModel):
+    text: str = Field(description="The caption rewritten for the target platform, ready to post")
+    hashtags: list[str] = Field(description="Hashtags for that platform, without the # sign")
+
+
 class ChatReply(BaseModel):
     answer: str = Field(description="The reply to the owner, in Egyptian Arabic, plain text with short lines")
     post_ideas: list[PostIdea] = Field(default_factory=list,
@@ -471,6 +476,28 @@ class ContentAI:
             ),
             effort="medium",
             skill_target="agent",
+        )
+
+    PLATFORM_STYLE = {
+        "linkedin": "LinkedIn: written for parents who are professionals and for the local community. Open with "
+                    "a strong first line (it is cut after about 200 characters), short paragraphs, one practical "
+                    "insight or story, a soft call to action. Professional but warm; few or no emojis; 3-5 hashtags. "
+                    "Same language and dialect as the brand unless the brand profile says otherwise.",
+        "tiktok": "TikTok: very short and punchy (1-2 lines before the hashtags), speaks to the video, curiosity "
+                  "or a question that makes people watch to the end and comment. 3-6 hashtags, mixing broad and "
+                  "niche. Same language and dialect as the brand.",
+    }
+
+    def adapt_caption(self, caption: str, hashtags: list[str], platform: str, brand: str) -> AdaptedCaption:
+        return self._parse(
+            AdaptedCaption,
+            f"Brand profile:\n{brand}\n\nInstagram caption:\n{caption}\n\nInstagram hashtags: "
+            f"{' '.join(hashtags)}\n\nRewrite it for {platform}.",
+            system=("You adapt Instagram posts for other platforms without changing the facts or the offer. "
+                    + self.PLATFORM_STYLE.get(platform, "") +
+                    " Never add facts, prices or claims that are not in the original."),
+            effort="low",
+            skill_target="posts",
         )
 
     def research_trends_web(self, brand: str, seed_hashtags: list[str]) -> str:

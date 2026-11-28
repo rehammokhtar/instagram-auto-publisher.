@@ -92,6 +92,10 @@ class FakeAI(ContentAI):
         return ReplySuggestion(reply=f"رد على: {message}", category="question", needs_human="بكام" in message,
                                note="السعر مش موجود" if "بكام" in message else "")
 
+    def adapt_caption(self, caption, hashtags, platform, brand):
+        from app.ai import AdaptedCaption
+        return AdaptedCaption(text=f"[{platform}] {caption.splitlines()[0]}", hashtags=["kids", platform])
+
     def agent_chat(self, question, history, context, brand):
         from app.ai import ChatReply
         self.chat_seen = (question, list(history), context)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-time setup of the web app on a fresh Debian 12 server (Google Cloud free e2-micro).
+# One-time setup of the web app on a fresh Debian or Ubuntu server, on any cloud
+# (Google Cloud free e2-micro, Oracle Cloud free, Hetzner, DigitalOcean, AWS Lightsail...).
 # Run from inside the cloned repository:   bash deploy/setup.sh
 # Safe to run again: it keeps your .env and data, and only fills in what is missing.
 set -euo pipefail
@@ -9,7 +10,7 @@ APP_USER="publisher"
 SERVICE="publisher"
 cd "$APP_DIR"
 if [ "$APP_DIR" != "/opt/publisher" ]; then
-  echo "Please clone the repository into /opt/publisher (see deploy/GOOGLE_CLOUD.md), then run this again."
+  echo "Please clone the repository into /opt/publisher (see deploy/GOOGLE_CLOUD.md or deploy/ANY_CLOUD.md), then run this again."
   exit 1
 fi
 
@@ -41,9 +42,24 @@ if ! swapon --show | grep -q /swapfile; then
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
-say "2/7 Installing Python, ffmpeg and Caddy (HTTPS)"
+say "2/7 Installing Python, ffmpeg, Arabic fonts and Caddy (HTTPS)"
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip ffmpeg git caddy sqlite3 >/dev/null
+if ! apt-cache show caddy >/dev/null 2>&1; then  # older Ubuntu: use Caddy's official repository
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null
+  curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
+  sudo apt-get update -qq
+fi
+# fonts-noto-core + libfribidi0: Arabic on-screen text in reels needs a font with Arabic letters and shaping
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip ffmpeg git caddy sqlite3 \
+  fonts-noto-core fonts-dejavu-core libfribidi0 >/dev/null
+# Oracle Cloud's Ubuntu images block web traffic in the server's own firewall: open 80 and 443.
+if command -v netfilter-persistent >/dev/null && sudo iptables -L INPUT -n | grep -q REJECT; then
+  for port in 80 443; do
+    sudo iptables -C INPUT -p tcp --dport $port -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 5 -p tcp --dport $port -j ACCEPT
+  done
+  sudo netfilter-persistent save >/dev/null
+fi
 
 say "3/7 Python packages"
 [ -d .venv ] || python3 -m venv .venv

@@ -41,6 +41,8 @@ Always run the tests before committing. They must stay green.
 app/main.py        FastAPI routes + in-process scheduler (web UI mode)
 app/auth.py        password login: APP_PASSWORD, signed cookie; /files and /healthz stay public
 app/analytics.py   dashboard numbers from synced tables (ig_media, account_stats); no API calls
+app/channels.py    LinkedIn + TikTok clients and OAuth; Services.add_crosspost / publish_crosspost.
+                   Cross-posts publish right after Instagram (Services.publish) and never block it.
 app/skills.py      skills library; ContentAI.system_blocks() adds enabled skills per task kind
                    (posts, replies, agent, research) as a cached system block
 app/cloud.py       headless runner for GitHub Actions: plan, publish, approve, reject, status, prune
@@ -56,10 +58,12 @@ app/db.py          SQLite, no ORM; new columns go in MIGRATIONS
 app/templates/     Jinja2, Arabic RTL UI
 tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagram
 .github/workflows/ publisher.yml (scheduled publishing), tests.yml (CI)
-deploy/            Google Cloud free VM: setup.sh (swap, Caddy HTTPS via sslip.io, systemd), update.sh, guide
+deploy/            any Debian/Ubuntu VM: setup.sh (swap, Arabic fonts, Caddy HTTPS via sslip.io, systemd),
+                   update.sh, GOOGLE_CLOUD.md, ANY_CLOUD.md; Dockerfile + docker-compose.yml for container hosts
 tests/test_web.py  login, dashboard, inbox, agent chat
 tests/test_skills.py skills parsing, injection into AI calls, skills page
 tests/test_openai.py ChatGPT provider mapping and the writer switch
+tests/test_channels.py LinkedIn/TikTok clients against fake APIs, cross-post flow, OAuth state
 ```
 
 ## Rules
@@ -109,6 +113,11 @@ Done:
 - Switchable writing AI: Claude (default) or ChatGPT (OPENAI_API_KEY, OPENAI_MODEL=gpt-5-mini), chosen on
   the Brand page. Manus was considered: its API runs long background agent tasks, which doesn't fit quick
   structured writing; it could suit deep research later.
+- LinkedIn + TikTok cross-posting (More → Channels; per-post "also post on" with AI-adapted captions).
+  Verify live: LinkedIn video status polling and little-text escaping, TikTok chunk upload and token refresh.
+  TikTok rules: privacy chosen by the owner from creator_info options (no default), reels only, private-only
+  until the app is audited. Analytics and inbox for LinkedIn/TikTok are not built yet.
+- App name editable on the Brand page (setting app_name).
 - Skills library (More → Skills): owner-added SKILL.md playbooks applied per task kind; phone "More" tab
   reaches Images, Skills, Trends, Competitors and Brand.
 - Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan

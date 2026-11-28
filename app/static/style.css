@@ -68,3 +68,4 @@ main.login{max-width:380px;padding-top:12vh}
 .menu .card{display:flex;flex-direction:column;gap:2px;margin:0;text-decoration:none;color:inherit;font-size:1.05rem}
 .card.off{opacity:.6}label.check{display:inline-flex;gap:6px;align-items:center;font-weight:400;margin:4px 8px 4px 0}
 details>summary{cursor:pointer}input[type=file]{width:100%}
+.crosspost{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}

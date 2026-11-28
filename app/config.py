@@ -53,6 +53,12 @@ class Settings:
     ai_provider: str = "claude"  # who writes: claude | openai (the Brand page can switch it)
     openai_api_key: str = ""
     openai_model: str = "gpt-5-mini"
+    linkedin_client_id: str = ""
+    linkedin_client_secret: str = ""
+    linkedin_version: str = "202610"   # LinkedIn-Version header (YYYYMM); versions expire after about a year
+    linkedin_org_id: str = ""          # post as a company page (needs LinkedIn's approval)
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
     media_dir: Path = field(init=False)
     db_path: Path = field(init=False)
 
@@ -100,4 +106,10 @@ def load_settings() -> Settings:
         ai_provider=(os.environ.get("AI_PROVIDER") or "claude").strip().lower(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
         openai_model=os.environ.get("OPENAI_MODEL") or "gpt-5-mini",
+        linkedin_client_id=os.environ.get("LINKEDIN_CLIENT_ID", ""),
+        linkedin_client_secret=os.environ.get("LINKEDIN_CLIENT_SECRET", ""),
+        linkedin_version=os.environ.get("LINKEDIN_VERSION") or "202610",
+        linkedin_org_id=os.environ.get("LINKEDIN_ORG_ID", ""),
+        tiktok_client_key=os.environ.get("TIKTOK_CLIENT_KEY", ""),
+        tiktok_client_secret=os.environ.get("TIKTOK_CLIENT_SECRET", ""),
     )

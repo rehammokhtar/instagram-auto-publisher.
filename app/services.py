@@ -12,6 +12,7 @@ from pathlib import Path
 
 import shutil
 import tempfile
+import time
 
 from PIL import Image, ImageFilter, ImageOps
 
@@ -597,6 +598,119 @@ class Services:
         msgs = t["messages"] + [{"from_me": True, "text": text.strip(), "time": now_iso()}]
         self.db.update("dm_threads", thread_id, messages=msgs, last_from_me=1, suggestion=None)
 
+    # ------------------------------------------------------------ LinkedIn & TikTok
+
+    def channel(self, platform: str) -> dict | None:
+        rows = self.db.query("SELECT * FROM channels WHERE platform = ?", (platform,))
+        return rows[0] if rows else None
+
+    def save_channel(self, platform: str, name: str, auth: dict) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO channels (platform, name, auth, connected_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(platform) DO UPDATE SET name=excluded.name, auth=excluded.auth, "
+                "connected_at=excluded.connected_at",
+                (platform, name, json.dumps(auth), now_iso()))
+
+    def linkedin_client(self):
+        from .channels import ChannelError, LinkedInClient
+        ch = self.channel("linkedin")
+        if not ch:
+            raise ChannelError("LinkedIn مش متوصل")
+        if ch["auth"].get("expires_at", 0) < time.time():
+            raise ChannelError("ربط LinkedIn انتهى (كل 60 يوم). اربطيه تاني من صفحة القنوات.")
+        org = self.settings.linkedin_org_id
+        author = f"urn:li:organization:{org}" if org else ch["auth"]["person"]
+        return LinkedInClient(ch["auth"]["access_token"], author, self.settings.linkedin_version,
+                              http=getattr(self, "channel_http", None))
+
+    def tiktok_client(self):
+        from .channels import ChannelError, TikTokClient, tiktok_token
+        ch = self.channel("tiktok")
+        if not ch:
+            raise ChannelError("TikTok مش متوصل")
+        auth = ch["auth"]
+        if auth.get("expires_at", 0) - 300 < time.time():  # access tokens last a day: refresh quietly
+            if auth.get("refresh_expires_at", 0) < time.time():
+                raise ChannelError("ربط TikTok انتهى. اربطيه تاني من صفحة القنوات.")
+            new = tiktok_token(self.settings.tiktok_client_key, self.settings.tiktok_client_secret,
+                               getattr(self, "channel_http", None), refresh_token=auth["refresh_token"])
+            auth = {**auth, **new}
+            self.save_channel("tiktok", ch["name"], auth)
+        return TikTokClient(auth["access_token"], http=getattr(self, "channel_http", None))
+
+    def add_crosspost(self, post_id: int, platform: str, options: dict | None = None) -> int:
+        from .channels import PLATFORMS
+        post = self.db.get("posts", post_id)
+        if not post or platform not in PLATFORMS:
+            raise ServiceError("مش موجود")
+        if not self.channel(platform):
+            raise ServiceError(f"{PLATFORMS[platform]} مش متوصل. اربطيه من صفحة القنوات.")
+        if platform == "tiktok" and post["post_type"] != "reel":
+            raise ServiceError("TikTok بياخد فيديو بس: اعملي البوست ريل.")
+        if self.db.query("SELECT id FROM crossposts WHERE post_id = ? AND platform = ?", (post_id, platform)):
+            raise ServiceError("متضاف قبل كده")
+        adapted = self.ai.adapt_caption(post["caption"], post["hashtags"], platform, self.brand_profile())
+        return self.db.insert("crossposts", post_id=post_id, platform=platform, caption=adapted.text,
+                              options={**(options or {}), "hashtags": adapted.hashtags}, status="pending",
+                              created_at=now_iso())
+
+    def publish_crosspost(self, cid: int) -> str:
+        from .channels import ChannelError, linkedin_commentary
+        cp = self.db.get("crossposts", cid)
+        if not cp or cp["status"] not in ("pending", "failed"):
+            raise ServiceError("مش جاهز للنشر")
+        with self.db.connect() as conn:  # claim it, so it can't go out twice
+            if conn.execute("UPDATE crossposts SET status='publishing', error=NULL WHERE id=? AND status IN "
+                            "('pending','failed')", (cid,)).rowcount != 1:
+                raise ServiceError("بيتنشر دلوقتي")
+        post = self.db.get("posts", cp["post_id"])
+        opts, ai_media = cp["options"] or {}, self.uses_generated_media(post)
+        try:
+            video = self.settings.media_dir / post["video_filename"] if post.get("video_filename") else None
+            if cp["platform"] == "linkedin":
+                text = cp["caption"] + (f"\n\n{AI_DISCLOSURE}" if ai_media else "")
+                images = None
+                if post["post_type"] != "reel":
+                    self.ensure_local(post["media_ids"])
+                    images = [self.settings.media_dir / self.feed_version(m) for m in
+                              (self.db.get("media", i) for i in post["media_ids"]) if m]
+                remote = self.linkedin_client().publish(linkedin_commentary(text, opts.get("hashtags")),
+                                                        images=images, video=video if not images else None,
+                                                        title=(post["caption"] or "").splitlines()[0][:200])
+            else:
+                if not opts.get("privacy_level"):
+                    raise ServiceError("اختاري مين يشوف الفيديو على TikTok الأول")
+                if not video or not video.exists():
+                    raise ServiceError("فيديو الريل مش موجود")
+                client = self.tiktok_client()
+                allowed = client.creator_info().get("privacy_level_options") or []
+                if opts["privacy_level"] not in allowed:
+                    raise ServiceError(f"اختيار الخصوصية مش متاح للحساب ده دلوقتي ({', '.join(allowed)})")
+                tags = " ".join(f"#{h}" for h in opts.get("hashtags", []))
+                remote = client.publish_video(video, f"{cp['caption']} {tags}".strip(), opts["privacy_level"],
+                                              disable_comment=bool(opts.get("disable_comment")),
+                                              disable_duet=bool(opts.get("disable_duet")),
+                                              disable_stitch=bool(opts.get("disable_stitch")), is_aigc=ai_media)
+                client.wait_published(remote)
+        except (ChannelError, ServiceError, InstagramError, OSError) as e:
+            self.db.update("crossposts", cid, status="failed", error=str(e))
+            raise ServiceError(str(e)) from e
+        self.db.update("crossposts", cid, status="published", remote_id=remote, published_at=now_iso())
+        return remote
+
+    def publish_crossposts(self, post_id: int) -> None:
+        """After the Instagram post went out. A failure here never undoes or blocks Instagram."""
+        for cp in self.db.query("SELECT id, platform FROM crossposts WHERE post_id = ? AND status = 'pending'",
+                                (post_id,)):
+            try:
+                self.publish_crosspost(cp["id"])
+            except ServiceError as e:
+                log.error("Cross-post %s to %s failed: %s", cp["id"], cp["platform"], e)
+            except Exception:  # never let a channel crash publishing
+                log.exception("Cross-post %s crashed", cp["id"])
+                self.db.update("crossposts", cp["id"], status="failed", error="unexpected error, see logs")
+
     # ------------------------------------------------------------ agent chat
 
     def agent_context(self) -> str:
@@ -760,6 +874,7 @@ class Services:
             self.db.update("posts", post_id, status="failed", error=str(e))
             raise ServiceError(str(e)) from e
         self.db.update("posts", post_id, status="published", ig_media_id=ig_id)
+        self.publish_crossposts(post_id)
         return ig_id
 
     def publish_due(self) -> list[int]:

@@ -4,12 +4,12 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#c1358b"><meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<title>{% block title %}Auto-Publisher{% endblock %}</title>
+<title>{% block title %}{{ app_name }}{% endblock %} · {{ app_name }}</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <nav class="top">
-  <span class="logo">📸 Auto-Publisher</span>
+  <span class="logo">📸 {{ app_name }}</span>
   <a href="/">البوستات</a>
   <a href="/performance">الأداء</a>
   <a href="/inbox">الرسايل</a>
@@ -17,6 +17,7 @@
   <a href="/posts/new">+ بوست جديد</a>
   <a href="/media">الصور</a>
   <a href="/skills">المهارات</a>
+  <a href="/channels">القنوات</a>
   <a href="/trends">التريندات</a>
   <a href="/competitors">المنافسين</a>
   <a href="/settings">البراند</a>
