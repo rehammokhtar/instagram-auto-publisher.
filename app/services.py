@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -408,6 +409,196 @@ class Services:
             self.db.update("posts", post["id"], insights=insights, insights_at=now_iso())
             updated += 1
         return updated
+
+    def sync_account(self, insight_posts: int = 25) -> dict:
+        """Daily follower snapshot + every recent post on the account with its numbers.
+
+        Covers posts published outside the app too, so the dashboard shows the whole account.
+        """
+        info = self.ig.account_info()
+        now = now_iso()
+        if info.get("username"):
+            self.db.set_setting("ig_username", info["username"])
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO account_stats (day, followers, follows, media_count, created_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(day) DO UPDATE SET followers=excluded.followers, follows=excluded.follows, "
+                "media_count=excluded.media_count, created_at=excluded.created_at",
+                (now[:10], info.get("followers_count"), info.get("follows_count"), info.get("media_count"), now))
+        ours = {p["ig_media_id"]: p["id"] for p in self.db.query(
+            "SELECT id, ig_media_id FROM posts WHERE ig_media_id IS NOT NULL")}
+        media = self.ig.recent_media()
+        for i, m in enumerate(media):
+            insights = None
+            if i < insight_posts:  # one API call per post: only the newest ones
+                try:
+                    insights = self.ig.media_insights(m["id"])
+                except InstagramError as e:
+                    log.warning("Insights for media %s failed: %s", m["id"], e)
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO ig_media (id, caption, media_type, product_type, permalink, timestamp, like_count, "
+                    "comments_count, thumb_url, insights, post_id, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET caption=excluded.caption, like_count=excluded.like_count, "
+                    "comments_count=excluded.comments_count, thumb_url=excluded.thumb_url, "
+                    "insights=COALESCE(excluded.insights, ig_media.insights), post_id=excluded.post_id, "
+                    "synced_at=excluded.synced_at",
+                    (m["id"], m.get("caption") or "", m.get("media_type"), m.get("media_product_type"),
+                     m.get("permalink"), m.get("timestamp"), m.get("like_count") or 0, m.get("comments_count") or 0,
+                     m.get("thumbnail_url") or m.get("media_url"),
+                     json.dumps(insights) if insights else None, ours.get(m["id"]), now))
+            if insights and m["id"] in ours:
+                self.db.update("posts", ours[m["id"]], insights=insights, insights_at=now)
+        return {"followers": info.get("followers_count"), "posts": len(media)}
+
+    # ------------------------------------------------------------ inbox
+
+    def own_username(self) -> str:
+        """Our Instagram username, to tell our replies apart from other people's."""
+        me = self.db.get_setting("ig_username")
+        if not me:
+            try:
+                me = self.ig.account_info().get("username") or ""
+            except InstagramError as e:
+                log.warning("Could not read our username: %s", e)
+            if me:
+                self.db.set_setting("ig_username", me)
+        return me
+
+    def sync_comments(self, media_limit: int = 15) -> int:
+        """Pull comments on our newest posts. A comment counts as answered once we replied to it."""
+        me = self.own_username()
+        media = self.db.query("SELECT id FROM ig_media ORDER BY timestamp DESC LIMIT ?", (media_limit,))
+        if not media:
+            media = [{"id": m["id"]} for m in self.ig.recent_media(media_limit)]
+        count, now = 0, now_iso()
+        for m in media:
+            try:
+                comments = self.ig.media_comments(m["id"])
+            except InstagramError as e:
+                log.warning("Comments for %s failed: %s", m["id"], e)
+                continue
+            for c in comments:
+                if me and c.get("username") == me:
+                    continue  # our own top-level comment
+                ours = [r for r in (c.get("replies") or {}).get("data", []) if me and r.get("username") == me]
+                with self.db.connect() as conn:
+                    conn.execute(
+                        "INSERT INTO comments (id, media_id, username, text, timestamp, replied, our_reply, synced_at) "
+                        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text, "
+                        "replied=MAX(comments.replied, excluded.replied), "
+                        "our_reply=COALESCE(excluded.our_reply, comments.our_reply), synced_at=excluded.synced_at",
+                        (c["id"], m["id"], c.get("username"), c.get("text") or "", c.get("timestamp"),
+                         int(bool(ours)), ours[-1]["text"] if ours else None, now))
+                count += 1
+        return count
+
+    def sync_dms(self) -> int:
+        """Instagram DMs through the linked Facebook Page (needs FB_PAGE_ID)."""
+        page = self.settings.fb_page_id
+        if not page:
+            return 0
+        me = self.own_username()
+        now = now_iso()
+        threads = self.ig.conversations(page)
+        for t in threads:
+            msgs = sorted((t.get("messages") or {}).get("data", []), key=lambda x: x.get("created_time", ""))
+            others = [p for p in (t.get("participants") or {}).get("data", []) if p.get("username") != me]
+            other = others[0] if others else {}
+            simple = [{"from_me": (x.get("from") or {}).get("username") == me, "text": x.get("message") or "",
+                       "time": x.get("created_time")} for x in msgs]
+            last_from_me = int(bool(simple and simple[-1]["from_me"]))
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO dm_threads (id, username, user_id, updated_time, last_from_me, messages, synced_at) "
+                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_time=excluded.updated_time, "
+                    "last_from_me=excluded.last_from_me, messages=excluded.messages, synced_at=excluded.synced_at, "
+                    "suggestion=CASE WHEN excluded.updated_time != dm_threads.updated_time THEN NULL "
+                    "ELSE dm_threads.suggestion END",
+                    (t["id"], other.get("username"), other.get("id"), t.get("updated_time"), last_from_me,
+                     json.dumps(simple, ensure_ascii=False), now))
+        return len(threads)
+
+    def suggest_comment_reply(self, comment_id: str) -> dict:
+        c = self.db.get("comments", comment_id)
+        if not c:
+            raise ServiceError("الكومنت مش موجود")
+        post = self.db.get("ig_media", c["media_id"]) or {}
+        s = self.ai.suggest_reply(c["text"], f"The comment is on our post: {(post.get('caption') or '')[:600]}",
+                                  self.brand_profile(), "comment")
+        self.db.update("comments", comment_id, suggestion=s.model_dump())
+        return s.model_dump()
+
+    def reply_to_comment(self, comment_id: str, text: str) -> None:
+        text = text.strip()
+        if not text:
+            raise ServiceError("اكتبي الرد الأول")
+        try:
+            self.ig.reply_comment(comment_id, text[:2200])
+        except InstagramError as e:
+            raise ServiceError(f"الرد منزلش: {e}") from e
+        self.db.update("comments", comment_id, replied=1, our_reply=text, suggestion=None)
+
+    def hide_comment(self, comment_id: str) -> None:
+        try:
+            self.ig.hide_comment(comment_id)
+        except InstagramError as e:
+            raise ServiceError(f"مقدرناش نخفي الكومنت: {e}") from e
+        self.db.update("comments", comment_id, hidden=1, suggestion=None)
+
+    def suggest_dm_reply(self, thread_id: str) -> dict:
+        t = self.db.get("dm_threads", thread_id)
+        if not t:
+            raise ServiceError("المحادثة مش موجودة")
+        history = "\n".join(f"{'Us' if m['from_me'] else 'Them'}: {m['text']}" for m in t["messages"][-10:])
+        last = next((m["text"] for m in reversed(t["messages"]) if not m["from_me"]), "")
+        s = self.ai.suggest_reply(last, f"DM conversation (newest last):\n{history}", self.brand_profile(), "DM")
+        self.db.update("dm_threads", thread_id, suggestion=s.model_dump())
+        return s.model_dump()
+
+    def send_dm_reply(self, thread_id: str, text: str) -> None:
+        t = self.db.get("dm_threads", thread_id)
+        if not t or not t.get("user_id"):
+            raise ServiceError("المحادثة مش موجودة")
+        if not text.strip():
+            raise ServiceError("اكتبي الرد الأول")
+        try:
+            self.ig.send_dm(self.settings.fb_page_id, t["user_id"], text.strip()[:1000])
+        except InstagramError as e:
+            raise ServiceError(f"الرسالة متبعتتش: {e}") from e
+        msgs = t["messages"] + [{"from_me": True, "text": text.strip(), "time": now_iso()}]
+        self.db.update("dm_threads", thread_id, messages=msgs, last_from_me=1, suggestion=None)
+
+    # ------------------------------------------------------------ agent chat
+
+    def agent_context(self) -> str:
+        from .analytics import summary_for_ai
+        upcoming = self.db.query(
+            "SELECT * FROM posts WHERE status IN ('draft', 'approved') ORDER BY scheduled_at LIMIT 10")
+        lines = [summary_for_ai(self.db), "Upcoming posts:"]
+        lines += [f"- #{p['id']} {p['status']} {p['post_type']} at {p['scheduled_at'] or '-'} "
+                  f"(score {(p.get('quality') or {}).get('average', '-')}): {(p['caption'] or '').splitlines()[0][:100] if p['caption'] else ''}"
+                  for p in upcoming] or ["- none"]
+        waiting = self.db.query("SELECT COUNT(*) AS n FROM comments WHERE replied = 0 AND hidden = 0")[0]["n"]
+        dms = self.db.query("SELECT COUNT(*) AS n FROM dm_threads WHERE last_from_me = 0")[0]["n"]
+        lines.append(f"Inbox: {waiting} unanswered comments, {dms} DMs waiting.")
+        for kind in ("trends", "competitors"):
+            r = self.db.latest_report(kind)
+            if r:
+                lines.append(f"Latest {kind} report ({r['created_at'][:10]}): {r['data'].get('summary', '')[:800]}")
+        return "\n".join(lines)
+
+    def ask_agent(self, question: str) -> dict:
+        question = question.strip()
+        if not question:
+            raise ServiceError("اكتبي سؤالك")
+        history = self.db.query("SELECT role, content FROM chat_messages ORDER BY id DESC LIMIT 12")[::-1]
+        reply = self.ai.agent_chat(question, history, self.agent_context(), self.brand_profile())
+        now = now_iso()
+        self.db.insert("chat_messages", role="user", content=question, ideas=[], created_at=now)
+        mid = self.db.insert("chat_messages", role="assistant", content=reply.answer,
+                             ideas=[i.model_dump() for i in reply.post_ideas], created_at=now)
+        return self.db.get("chat_messages", mid)
 
     def performance_notes(self) -> str:
         """Short summary of our best and worst posts by saves+shares per reach."""

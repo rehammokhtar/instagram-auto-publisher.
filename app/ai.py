@@ -144,6 +144,20 @@ class TrendReport(BaseModel):
     post_ideas: list[PostIdea]
 
 
+class ReplySuggestion(BaseModel):
+    reply: str = Field(description="Ready-to-send reply in the brand's language and tone; empty for spam")
+    category: Literal["question", "praise", "complaint", "enrollment", "spam", "other"]
+    needs_human: bool = Field(description="True for complaints, health/safety issues, refunds, prices or facts "
+                                          "not in the brand profile, or anything sensitive")
+    note: str = Field(default="", description="One short line for the owner, e.g. which fact is missing")
+
+
+class ChatReply(BaseModel):
+    answer: str = Field(description="The reply to the owner, in Egyptian Arabic, plain text with short lines")
+    post_ideas: list[PostIdea] = Field(default_factory=list,
+                                       description="Only when the owner asks for posts, ideas or a plan")
+
+
 # ---------------------------------------------------------------- client
 
 
@@ -404,6 +418,39 @@ class ContentAI:
                 "into a reusable formula. Ideas must fit the brand."
             ),
             effort="high",
+        )
+
+    # ------------------------------------------------------------ inbox & agent
+
+    def suggest_reply(self, message: str, context: str, brand: str, kind: str = "comment") -> ReplySuggestion:
+        return self._parse(
+            ReplySuggestion,
+            f"Brand profile:\n{brand}\n\nContext:\n{context or '-'}\n\n"
+            f"New {kind} to answer:\n{message}",
+            system=(
+                "You answer Instagram comments and DMs for a kids' nursery, as the nursery. Be warm, short "
+                "(1-3 sentences) and natural, in the brand's language and dialect. Only state facts that are in "
+                "the brand profile or context; never invent prices, dates, availability or policies. When a fact "
+                "is missing, invite them to DM or call using the brand's contact, and set needs_human. Never "
+                "share or ask for children's personal details in public comments."
+            ),
+            effort="low",
+        )
+
+    def agent_chat(self, question: str, history: list[dict], context: str, brand: str) -> ChatReply:
+        transcript = "\n".join(f"{'Owner' if m['role'] == 'user' else 'Agent'}: {m['content']}" for m in history[-12:])
+        return self._parse(
+            ChatReply,
+            f"Brand profile:\n{brand}\n\nCurrent account data:\n{context}\n\n"
+            f"Conversation so far:\n{transcript or '-'}\n\nOwner: {question}",
+            system=(
+                "You are the social media agent of a kids' nursery in Egypt, talking with its owner, who is "
+                "not technical and reads on a phone. Answer in Egyptian Arabic, short and practical. Ground "
+                "every claim about performance in the account data given; say so when data is missing instead "
+                "of guessing. When asked for posts, ideas or a plan, also return them as post_ideas, each with "
+                "a ready-to-use brief. Respect child privacy: no recognisable children without parental consent."
+            ),
+            effort="medium",
         )
 
     def research_trends_web(self, brand: str, seed_hashtags: list[str]) -> str:

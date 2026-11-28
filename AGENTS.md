@@ -18,6 +18,8 @@ writes, builds and publishes posts with AI:
 - Publishing through the Instagram Graph API: from the web UI's scheduler, or from GitHub Actions
   (`app/cloud.py`) so no computer has to stay on.
 - Research: competitor analysis, viral breakdowns, trends, and an insights learning loop.
+- The web app is the owner's phone control room: password login, performance dashboard (the whole
+  account), a comments and DMs inbox with AI-suggested replies, and an "Ask my agent" chat.
 
 The owner is not a developer and works mostly from an Android phone. Explain changes in plain language,
 keep running costs low, and prefer free tools.
@@ -37,6 +39,8 @@ Always run the tests before committing. They must stay green.
 
 ```
 app/main.py        FastAPI routes + in-process scheduler (web UI mode)
+app/auth.py        password login: APP_PASSWORD, signed cookie; /files and /healthz stay public
+app/analytics.py   dashboard numbers from synced tables (ig_media, account_stats); no API calls
 app/cloud.py       headless runner for GitHub Actions: plan, publish, approve, reject, status, prune
 app/services.py    business logic shared by both: media, posts, quality gate, publishing, research
 app/ai.py          Claude calls (structured outputs via pydantic models, vision, web search)
@@ -48,6 +52,8 @@ app/db.py          SQLite, no ORM; new columns go in MIGRATIONS
 app/templates/     Jinja2, Arabic RTL UI
 tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagram
 .github/workflows/ publisher.yml (scheduled publishing), tests.yml (CI)
+deploy/            Google Cloud free VM: setup.sh (swap, Caddy HTTPS via sslip.io, systemd), update.sh, guide
+tests/test_web.py  login, dashboard, inbox, agent chat
 ```
 
 ## Rules
@@ -61,6 +67,10 @@ tests/             pytest; FakeAI and GraphMock stand in for Claude and Instagra
    Actions logs.
 4. **Saved state.** Don't modify or delete the `publisher-state` branch by hand. It holds the encrypted
    database for GitHub Actions, and without it every scheduled post is lost.
+5. **Inbox.** AI replies are suggestions only. Never send a comment reply or DM without the owner tapping
+   send. Never put children's personal details in public replies.
+6. **Login.** Every new route is behind the login automatically (middleware in `main.py`). Don't add
+   routes to `OPEN_PREFIXES` in `auth.py` unless Instagram itself must reach them.
 
 **Conventions:**
 - User-facing text (UI and error messages people see) is in **Egyptian Arabic**. Code, comments, logs and
@@ -85,7 +95,13 @@ Done:
   2,000 free Actions minutes a month.
 - `main` is the main branch. Open new work as branches with pull requests into `main`.
 
-Not yet verified live: a real publish through the Cloudflare quick tunnel (tested only with mocks).
+- Web app as a social media agent: login, performance dashboard, inbox (comments + DMs) with AI
+  suggestions that the owner sends by hand, agent chat, phone layout with bottom tabs, installable.
+- Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan
+  in the web app's scheduler. Run either the server or the GitHub publisher, never both (double posts).
+
+Not yet verified live, tested only with mocks: a real publish through the Cloudflare quick tunnel; the
+comments/DMs Graph calls; and deploy/setup.sh on a real VM.
 
 Next ideas, none started:
 - Refresh the Instagram token automatically before it expires.

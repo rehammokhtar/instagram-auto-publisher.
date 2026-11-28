@@ -1,0 +1,7 @@
+<div class="perf">
+  {% if r.thumb_url %}<img src="{{ r.thumb_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+  <div>
+    <a href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.title }}</a>
+    <div class="small muted">{{ r.kind_ar }} · وصول {{ r.reach }} · 🔖 {{ r.saves }} · ↗️ {{ r.shares }} · تفاعل {{ r.engagement }}%</div>
+  </div>
+</div>

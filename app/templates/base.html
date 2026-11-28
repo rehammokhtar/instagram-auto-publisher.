@@ -1,19 +1,32 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#c1358b"><meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/static/manifest.webmanifest">
 <title>{% block title %}Auto-Publisher{% endblock %}</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<nav>
+<nav class="top">
   <span class="logo">📸 Auto-Publisher</span>
   <a href="/">البوستات</a>
+  <a href="/performance">الأداء</a>
+  <a href="/inbox">الرسايل</a>
+  <a href="/agent">الـ Agent</a>
   <a href="/posts/new">+ بوست جديد</a>
   <a href="/media">الصور</a>
   <a href="/trends">التريندات</a>
   <a href="/competitors">المنافسين</a>
   <a href="/settings">البراند</a>
+  {% if settings.app_password %}<form method="post" action="/logout" class="logout"><button class="ghost small">خروج</button></form>{% endif %}
+</nav>
+<nav class="bottom" aria-label="main">
+  <a href="/"><span>🗂️</span>البوستات</a>
+  <a href="/performance"><span>📊</span>الأداء</a>
+  <a href="/posts/new" class="plus"><span>＋</span>جديد</a>
+  <a href="/inbox"><span>💬</span>الرسايل</a>
+  <a href="/agent"><span>🤖</span>الـ Agent</a>
 </nav>
 <main>
   {% if settings.dry_run %}<div class="banner">⚠️ <b>Dry run</b>: مفيش نشر حقيقي. ضيفي <code>IG_USER_ID</code> و<code>IG_ACCESS_TOKEN</code> في <code>.env</code> وخلي <code>DRY_RUN=false</code>.</div>{% endif %}
@@ -29,6 +42,12 @@
     const b = f.querySelector('button[type=submit],button:not([type])');
     if (b) { b.disabled = true; b.textContent = '⏳ ' + (f.dataset.slow || 'استني شوية...'); }
   }));
+  // Buttons that submit to another action (formaction) show their own waiting text.
+  document.querySelectorAll('button[data-wait]').forEach(b => b.addEventListener('click', () =>
+    setTimeout(() => { b.disabled = true; b.textContent = b.dataset.wait; }, 0)));
+  // Highlight the current page in the menus.
+  document.querySelectorAll('nav a').forEach(a => { const h = a.getAttribute('href');
+    if (h === location.pathname || (h !== '/' && location.pathname.startsWith(h))) a.classList.add('here'); });
   // Show stored UTC times in local time.
   document.querySelectorAll('[data-utc]').forEach(e => { const d = new Date(e.dataset.utc); if (!isNaN(d)) e.textContent = d.toLocaleString(); });
 </script>

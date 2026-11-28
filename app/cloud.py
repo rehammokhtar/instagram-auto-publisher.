@@ -186,6 +186,7 @@ def plan(svc: Services, now: datetime | None = None) -> list[str]:
     if svc.settings.instagram_configured and not svc.settings.dry_run:
         try:
             notes.append(f"Insights updated for {svc.sync_insights()} posts")
+            svc.sync_account()
         except Exception as e:  # insights are nice to have; never block posting
             notes.append(f"Insights update failed: {e}")
     weekly_research(svc, now, notes)

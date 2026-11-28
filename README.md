@@ -108,6 +108,25 @@ decides per post and per reel scene: use a real photo/clip from the library, or 
 Photos for feed posts are converted to 1080×1350 (4:5) with a blurred fill, because Instagram rejects
 feed photos taller than 4:5.
 
+## Your social media agent (web app online)
+
+The web app is your control room, built for the phone (bottom tab bar, add it to your home screen):
+
+| Screen | What you get |
+|---|---|
+| 🗂️ **Posts** | A summary of what needs approval, what's scheduled, waiting messages and followers; open a post to edit it, swap the hook, approve, schedule or publish now. |
+| 📊 **Performance** | Followers over time, reach, likes, comments, saves, shares, best and worst posts, results by format, best weekday and hour. It covers **every post on the account**, including ones posted by hand. |
+| 💬 **Inbox** | Comments on your latest posts and Instagram DMs. ✨ writes a suggested reply in your tone and flags anything that needs you (prices, complaints, missing facts). Nothing is sent until you tap send. |
+| 🤖 **Agent** | Chat with Claude about your account: it sees your numbers, upcoming posts, inbox and latest research. When it suggests posts, one tap opens the studio with the idea filled in. |
+
+Login: set `APP_PASSWORD`. Every page needs it, except `/files/` (Instagram downloads post media from
+there) and `/healthz`.
+
+**Putting it online for free:** follow [`deploy/GOOGLE_CLOUD.md`](deploy/GOOGLE_CLOUD.md). It uses a Google Cloud
+e2-micro server (free tier), HTTPS through Caddy, and a free `sslip.io` address. One script (`deploy/setup.sh`)
+installs everything. On the server, posts go out on time, numbers and inbox refresh every 6 hours, and
+`AUTO_PLAN=true` fills empty slots every night. Turn off the GitHub Actions publisher when you move.
+
 ## Run it on GitHub Actions (no computer needs to stay on)
 
 `.github/workflows/publisher.yml` runs the app on GitHub's servers:
@@ -200,6 +219,8 @@ Keys and tokens stay in `.env` (local) or GitHub secrets, never in the code.
 ```
 app/
   main.py         FastAPI routes + scheduler
+  auth.py         password login (signed cookie)
+  analytics.py    performance dashboard numbers
   cloud.py        headless runner for GitHub Actions (plan, publish, approve, reject, status)
   services.py     business logic (media, posts, publishing, research)
   ai.py           Claude calls (structured outputs, vision, web search)
@@ -208,6 +229,7 @@ app/
   db.py           SQLite
   templates/      Arabic RTL UI
 .github/workflows/publisher.yml   scheduled cloud runs with encrypted saved state
+deploy/           Google Cloud free server: setup.sh, update.sh, GOOGLE_CLOUD.md
 tests/            pytest (Claude and Instagram mocked; the reel is really rendered)
 ```
 

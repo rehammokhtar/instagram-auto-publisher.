@@ -13,11 +13,13 @@ from urllib.parse import quote
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from . import analytics
 from .ai import AIError, ContentAI
+from .auth import COOKIE, SESSION_DAYS, Auth, login_page, redirect_to_login
 from .config import load_settings
 from .db import Database
 from .generate import MediaGenerator
@@ -50,6 +52,26 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
     svc = services or build_services()
     scheduler = BackgroundScheduler(timezone="UTC")
 
+    def sync_numbers():
+        try:
+            svc.sync_insights()
+            svc.sync_account()
+        except Exception:  # a failed sync must never stop the scheduler
+            log.exception("Syncing Instagram numbers failed")
+        try:
+            svc.sync_comments()
+            svc.sync_dms()
+        except Exception:
+            log.exception("Syncing the inbox failed")
+
+    def auto_plan():
+        from . import cloud  # nightly: research weekly, create posts for empty slots (same logic as GitHub mode)
+        try:
+            for note in cloud.plan(svc):
+                log.info("Auto plan: %s", note)
+        except Exception:
+            log.exception("Auto plan failed")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if start_scheduler:
@@ -59,7 +81,10 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
                 scheduler.add_job(svc.sync_sources, "interval", minutes=10, id="sync_sources",
                                   max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
             if not svc.settings.dry_run:
-                scheduler.add_job(svc.sync_insights, "interval", hours=6, id="sync_insights",
+                scheduler.add_job(sync_numbers, "interval", hours=6, id="sync_insights",
+                                  max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
+            if svc.settings.auto_plan:
+                scheduler.add_job(auto_plan, "cron", hour=2, minute=17, id="auto_plan",
                                   max_instances=1, coalesce=True)
             scheduler.start()
             log.info("Scheduler started (dry_run=%s, auto_approve=%s)", svc.settings.dry_run,
@@ -70,6 +95,46 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
 
     app = FastAPI(title="Instagram Auto-Publisher", lifespan=lifespan)
     app.state.services = svc
+    app.state.scheduler = scheduler
+    auth = Auth(svc.settings.app_password, svc.settings.app_secret)
+    if not auth.enabled:
+        log.warning("APP_PASSWORD is not set: the web app has no login. Set it before putting the app online.")
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        if not auth.allowed(request):
+            if request.method == "GET":
+                return redirect_to_login(request)
+            return PlainTextResponse("Login required", status_code=401)
+        return await call_next(request)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True}
+
+    @app.get("/login")
+    def login_form(next: str = "/"):
+        return login_page(next)
+
+    @app.post("/login")
+    def login(request: Request, password: str = Form(""), next: str = Form("/")):
+        ok = auth.check_password(password) if auth.enabled else True
+        if ok is None:
+            return login_page(next, "محاولات كتير غلط. استني دقيقة وجربي تاني.")
+        if not ok:
+            return login_page(next, "كلمة السر غلط")
+        target = next if next.startswith("/") and not next.startswith("//") else "/"
+        resp = RedirectResponse(target, status_code=303)
+        resp.set_cookie(COOKIE, auth.make_cookie(), max_age=SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=request.url.scheme == "https"
+                        or request.headers.get("x-forwarded-proto") == "https")
+        return resp
+
+    @app.post("/logout")
+    def logout():
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(COOKIE)
+        return resp
     app.mount("/files", StaticFiles(directory=svc.settings.media_dir), name="files")
     app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
     templates = Jinja2Templates(directory=BASE / "templates")
@@ -93,8 +158,124 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
     def dashboard(request: Request):
         posts = svc.db.query("SELECT * FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC")
         media = {m["id"]: m for m in svc.db.query("SELECT * FROM media")}
-        return render(request, "dashboard.html", posts=posts, media=media,
+        followers = svc.db.query("SELECT followers FROM account_stats ORDER BY day DESC LIMIT 1")
+        summary = {"drafts": sum(p["status"] == "draft" for p in posts),
+                   "upcoming": sum(p["status"] == "approved" for p in posts),
+                   "failed": sum(p["status"] == "failed" for p in posts),
+                   "followers": followers[0]["followers"] if followers else None, **inbox_counts()}
+        return render(request, "dashboard.html", posts=posts, media=media, summary=summary,
                       brand_ready=bool(svc.brand_profile()))
+
+    # ------------------------------------------------------------ performance
+
+    @app.get("/performance")
+    def performance_page(request: Request, days: int = 30):
+        days = days if days in (7, 30, 90) else 30
+        d = analytics.dashboard(svc.db, days)
+        return render(request, "performance.html", d=d, types=analytics.bars(
+            [{**t, "value": t["engagement"]} for t in d["types"]]),
+            weekdays=analytics.bars(d["weekdays"]), hours=analytics.bars(d["hours"]), tz=analytics.local_tz())
+
+    @app.post("/performance/sync")
+    def performance_sync():
+        try:
+            svc.sync_insights()
+            r = svc.sync_account()
+        except USER_ERRORS as e:
+            return back("/performance", err=str(e))
+        return back("/performance", msg=f"اتحدث ✓ ({r['posts']} بوست، {r['followers']} متابع)")
+
+    # ------------------------------------------------------------ inbox
+
+    @app.get("/inbox")
+    def inbox_page(request: Request, tab: str = "comments", all: int = 0):
+        tab = tab if tab in ("comments", "dms") else "comments"
+        only_open = "" if all else " WHERE replied = 0 AND hidden = 0"
+        comments = svc.db.query(f"SELECT * FROM comments{only_open} ORDER BY timestamp DESC LIMIT 100")
+        threads = svc.db.query(("SELECT * FROM dm_threads" + ("" if all else " WHERE last_from_me = 0"))
+                               + " ORDER BY updated_time DESC LIMIT 50")
+        media = {m["id"]: m for m in svc.db.query("SELECT id, caption, permalink FROM ig_media")}
+        return render(request, "inbox.html", tab=tab, show_all=bool(all), comments=comments, threads=threads,
+                      media=media, synced=bool(svc.db.query("SELECT 1 FROM comments LIMIT 1")),
+                      **inbox_counts())
+
+    def inbox_counts() -> dict:
+        return {"waiting_comments": svc.db.query(
+                    "SELECT COUNT(*) AS n FROM comments WHERE replied = 0 AND hidden = 0")[0]["n"],
+                "waiting_dms": svc.db.query("SELECT COUNT(*) AS n FROM dm_threads WHERE last_from_me = 0")[0]["n"]}
+
+    @app.post("/inbox/sync")
+    def inbox_sync(tab: str = "comments"):
+        try:
+            n = svc.sync_comments()
+            d = svc.sync_dms()
+        except USER_ERRORS as e:
+            return back(f"/inbox?tab={tab}", err=str(e))
+        return back(f"/inbox?tab={tab}", msg=f"اتحدث ✓ ({n} كومنت، {d} محادثة)")
+
+    @app.post("/inbox/comments/{cid}/suggest")
+    def comment_suggest(cid: str):
+        try:
+            svc.suggest_comment_reply(cid)
+        except USER_ERRORS as e:
+            return back("/inbox", err=str(e))
+        return back("/inbox", msg="الرد المقترح جاهز. راجعيه وابعتيه ✓")
+
+    @app.post("/inbox/comments/{cid}/reply")
+    def comment_reply(cid: str, text: str = Form("")):
+        try:
+            svc.reply_to_comment(cid, text)
+        except USER_ERRORS as e:
+            return back("/inbox", err=str(e))
+        return back("/inbox", msg="الرد اتبعت ✓")
+
+    @app.post("/inbox/comments/{cid}/hide")
+    def comment_hide(cid: str):
+        try:
+            svc.hide_comment(cid)
+        except USER_ERRORS as e:
+            return back("/inbox", err=str(e))
+        return back("/inbox", msg="الكومنت اتخفى ✓")
+
+    @app.post("/inbox/dms/{tid}/suggest")
+    def dm_suggest(tid: str):
+        try:
+            svc.suggest_dm_reply(tid)
+        except USER_ERRORS as e:
+            return back("/inbox?tab=dms", err=str(e))
+        return back("/inbox?tab=dms", msg="الرد المقترح جاهز ✓")
+
+    @app.post("/inbox/dms/{tid}/reply")
+    def dm_reply(tid: str, text: str = Form("")):
+        try:
+            svc.send_dm_reply(tid, text)
+        except USER_ERRORS as e:
+            return back("/inbox?tab=dms", err=str(e))
+        return back("/inbox?tab=dms", msg="الرسالة اتبعتت ✓")
+
+    # ------------------------------------------------------------ agent chat
+
+    AGENT_EXAMPLES = ["إيه أحسن بوست عندي الشهر ده وليه نجح؟", "اقترحي عليا 5 افكار بوستات للأسبوع الجاي",
+                      "أنشر إمتى وأنهي نوع بوست أكتر؟", "لخصيلي الكومنتات والرسايل المستنية"]
+
+    @app.get("/agent")
+    def agent_page(request: Request):
+        messages = svc.db.query("SELECT * FROM chat_messages ORDER BY id DESC LIMIT 40")[::-1]
+        return render(request, "agent.html", messages=messages, examples=AGENT_EXAMPLES)
+
+    @app.post("/agent")
+    def agent_ask(question: str = Form("")):
+        try:
+            svc.ask_agent(question)
+        except USER_ERRORS as e:
+            return back("/agent", err=str(e))
+        return back("/agent")
+
+    @app.post("/agent/clear")
+    def agent_clear():
+        with svc.db.connect() as conn:
+            conn.execute("DELETE FROM chat_messages")
+        return back("/agent", msg="اتمسحت ✓")
 
     # ------------------------------------------------------------ settings
 

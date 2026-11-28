@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}الـ Agent{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>🤖 اسألي الـ Agent</h1>
+  {% if messages %}<form method="post" action="/agent/clear" onsubmit="return confirm('تمسحي المحادثة؟')"><button class="ghost small">مسح المحادثة</button></form>{% endif %}
+</div>
+<p class="muted small">بيشوف أرقام حسابك، البوستات الجاية، الرسايل المستنية، وآخر تقارير التريندات والمنافسين.</p>
+
+<div class="chat">
+{% for m in messages %}
+  <div class="bubble {{ 'me' if m.role == 'user' }}">{{ m.content }}</div>
+  {% if m.ideas %}
+  <div class="ideas">
+    {% for i in m.ideas %}
+    <div class="idea"><b>{{ i.title }}</b> <span class="badge">{{ i.format }}</span>
+      <div class="small">{{ i.hook }}</div>
+      <a class="btn small" href="/posts/new?post_type={{ i.format }}&brief={{ (i.title ~ ': ' ~ i.brief)|urlencode }}">اعملي البوست ده</a></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+{% else %}
+  <div class="card">
+    <p>جربي تسألي:</p>
+    {% for q in examples %}
+    <form method="post" action="/agent" data-slow="بيفكر..."><input type="hidden" name="question" value="{{ q }}"><button class="ghost suggestion-q">{{ q }}</button></form>
+    {% endfor %}
+  </div>
+{% endfor %}
+</div>
+
+<form method="post" action="/agent" class="ask" data-slow="بيفكر...">
+  <textarea name="question" rows="2" placeholder="اكتبي سؤالك..." required></textarea>
+  <button>اسألي</button>
+</form>
+{% endblock %}

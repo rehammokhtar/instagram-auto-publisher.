@@ -46,6 +46,10 @@ class Settings:
     max_generated_images: int = 3
     max_generated_videos: int = 1
     claude_model: str = "claude-opus-5-5"
+    app_password: str = ""       # web login; empty = no login (only OK on your own computer)
+    app_secret: str = ""         # extra key for signing login cookies
+    fb_page_id: str = ""         # Facebook Page linked to Instagram: needed for DMs
+    auto_plan: bool = False      # server mode: create posts for empty slots every night (see app/cloud.py)
     media_dir: Path = field(init=False)
     db_path: Path = field(init=False)
 
@@ -86,4 +90,8 @@ def load_settings() -> Settings:
         gemini_music_model=os.environ.get("GEMINI_MUSIC_MODEL") or "lyria-3-clip-preview",
         max_generated_images=int(os.environ.get("MAX_GENERATED_IMAGES") or 3),
         max_generated_videos=int(os.environ.get("MAX_GENERATED_VIDEOS") or 1),
+        app_password=os.environ.get("APP_PASSWORD", ""),
+        app_secret=os.environ.get("APP_SECRET", ""),
+        fb_page_id=os.environ.get("FB_PAGE_ID", ""),
+        auto_plan=_bool("AUTO_PLAN", default=False),
     )
