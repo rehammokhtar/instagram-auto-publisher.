@@ -211,7 +211,9 @@ def test_approve_reject_and_cli_outputs(env, tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
-    assert cloud.main(["approve", str(pid), "--at", "2026-12-01 19:30"], svc=svc) == 0
+    future = (datetime.now(CAIRO) + timedelta(days=2)).replace(hour=19, minute=30, second=0, microsecond=0)
+    at = future.strftime("%Y-%m-%d %H:%M")
+    assert cloud.main(["approve", str(pid), "--at", at], svc=svc) == 0
     post = svc.db.get("posts", pid)
     assert post["status"] == "approved"
     assert datetime.fromisoformat(post["scheduled_at"]).astimezone(CAIRO).strftime("%H:%M") == "19:30"
