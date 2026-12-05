@@ -1,0 +1,13 @@
+# Any server with Docker:  docker compose up -d   (put your settings in .env first)
+# Put HTTPS in front (Caddy, or your host's built-in HTTPS) and set PUBLIC_BASE_URL to that https address.
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped

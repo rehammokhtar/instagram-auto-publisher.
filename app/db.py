@@ -35,6 +35,86 @@ CREATE TABLE IF NOT EXISTS reports (
     data TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_stats (
+    day TEXT PRIMARY KEY,            -- YYYY-MM-DD (UTC), one snapshot per day
+    followers INTEGER,
+    follows INTEGER,
+    media_count INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ig_media (   -- every post on the account, also ones made outside the app
+    id TEXT PRIMARY KEY,
+    caption TEXT DEFAULT '',
+    media_type TEXT,
+    product_type TEXT,
+    permalink TEXT,
+    timestamp TEXT,
+    like_count INTEGER DEFAULT 0,
+    comments_count INTEGER DEFAULT 0,
+    thumb_url TEXT,
+    insights TEXT,
+    post_id INTEGER,
+    synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS comments (
+    id TEXT PRIMARY KEY,
+    media_id TEXT,
+    username TEXT,
+    text TEXT,
+    timestamp TEXT,
+    replied INTEGER DEFAULT 0,       -- we answered it (in the app or on Instagram)
+    our_reply TEXT,
+    hidden INTEGER DEFAULT 0,
+    suggestion TEXT,                 -- AI-suggested reply, waiting for you
+    synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS dm_threads (
+    id TEXT PRIMARY KEY,
+    username TEXT,
+    user_id TEXT,
+    updated_time TEXT,
+    last_from_me INTEGER DEFAULT 0,  -- 0 = they wrote last, waiting for an answer
+    messages TEXT,                   -- newest last
+    suggestion TEXT,
+    synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,              -- user | assistant
+    content TEXT NOT NULL,
+    ideas TEXT DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS skills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    content TEXT NOT NULL,
+    targets TEXT DEFAULT '[]',       -- posts | replies | agent | research
+    enabled INTEGER DEFAULT 1,
+    source TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channels (    -- connected extra platforms (one account each)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform TEXT NOT NULL UNIQUE,   -- linkedin | tiktok
+    name TEXT,
+    auth TEXT NOT NULL,              -- tokens and ids (JSON)
+    connected_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS crossposts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    caption TEXT NOT NULL,
+    options TEXT DEFAULT '{}',       -- e.g. TikTok privacy_level chosen by the owner
+    status TEXT NOT NULL DEFAULT 'pending', -- pending | publishing | published | failed
+    remote_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    published_at TEXT,
+    UNIQUE(post_id, platform)
+);
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_type TEXT NOT NULL,         -- image | carousel | reel
@@ -53,7 +133,7 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 """
 
-JSON_FIELDS = {"tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
+JSON_FIELDS = {"auth", "options", "targets", "messages", "ideas", "suggestion", "tags", "snapshot", "data", "hashtags", "media_ids", "reel_scenes", "quality", "hook_options",
                "insights"}
 
 # Columns added after the first release; created on startup if an older database is missing them.

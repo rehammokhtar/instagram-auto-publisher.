@@ -86,6 +86,22 @@ class FakeAI(ContentAI):
             post_ideas=[PostIdea(title="t", format="reel", hook="h", brief="b")],
         )
 
+    def suggest_reply(self, message, context, brand, kind="comment"):
+        from app.ai import ReplySuggestion
+        self.reply_context = context
+        return ReplySuggestion(reply=f"رد على: {message}", category="question", needs_human="بكام" in message,
+                               note="السعر مش موجود" if "بكام" in message else "")
+
+    def adapt_caption(self, caption, hashtags, platform, brand):
+        from app.ai import AdaptedCaption
+        return AdaptedCaption(text=f"[{platform}] {caption.splitlines()[0]}", hashtags=["kids", platform])
+
+    def agent_chat(self, question, history, context, brand):
+        from app.ai import ChatReply
+        self.chat_seen = (question, list(history), context)
+        ideas = [PostIdea(title="فكرة", format="reel", hook="h", brief="brief from chat")] if "افكار" in question else []
+        return ChatReply(answer=f"إجابة: {question}", post_ideas=ideas)
+
     def research_trends_web(self, brand, seeds):
         return "notes"
 
@@ -122,6 +138,41 @@ class GraphMock:
             return httpx.Response(200, json={"business_discovery": {
                 "username": "rival", "followers_count": 1000,
                 "media": {"data": [{"caption": "hi", "like_count": 90, "comments_count": 10}]}}})
+        if path == "123" and "followers_count" in params.get("fields", ""):
+            self.followers = getattr(self, "followers", 1000) + 10
+            return httpx.Response(200, json={"username": "nursery", "followers_count": self.followers,
+                                             "follows_count": 50, "media_count": 2})
+        if path == "123/media" and request.method == "GET":
+            return httpx.Response(200, json={"data": [
+                {"id": "IG_PUBLISHED", "caption": "From the app\nmore", "media_type": "IMAGE",
+                 "media_product_type": "FEED", "permalink": "https://ig/p/a", "timestamp": "2026-11-20T17:30:00+0000",
+                 "like_count": 100, "comments_count": 8, "media_url": "https://cdn/a.jpg"},
+                {"id": "MANUAL1", "caption": "Posted by hand", "media_type": "VIDEO", "media_product_type": "REELS",
+                 "permalink": "https://ig/p/b", "timestamp": "2026-11-22T09:00:00+0000", "like_count": 40,
+                 "comments_count": 2, "thumbnail_url": "https://cdn/b.jpg"}]})
+        if path.endswith("/comments") and request.method == "GET":
+            if path.startswith("MANUAL1"):
+                return httpx.Response(200, json={"data": []})
+            return httpx.Response(200, json={"data": [
+                {"id": "cm1", "text": "بكام الاشتراك؟", "username": "mama1", "timestamp": "2026-11-21T10:00:00+0000"},
+                {"id": "cm2", "text": "شكرا ليكم", "username": "mama2", "timestamp": "2026-11-21T11:00:00+0000",
+                 "replies": {"data": [{"id": "r9", "text": "العفو ❤️", "username": "nursery"}]}},
+                {"id": "cm3", "text": "our own", "username": "nursery", "timestamp": "2026-11-21T12:00:00+0000"}]})
+        if path.endswith("/replies") and request.method == "POST":
+            return httpx.Response(200, json={"id": "R1"})
+        if path.startswith("cm") and request.method == "POST" and "hide" in params:
+            return httpx.Response(200, json={"success": True})
+        if path == "PAGE1/conversations":
+            return httpx.Response(200, json={"data": [{
+                "id": "t1", "updated_time": "2026-11-22T08:00:00+0000",
+                "participants": {"data": [{"username": "nursery", "id": "1"}, {"username": "dad1", "id": "IGSID7"}]},
+                "messages": {"data": [
+                    {"id": "m2", "message": "فيه مكان لبنتي؟", "from": {"username": "dad1"},
+                     "created_time": "2026-11-22T08:00:00+0000"},
+                    {"id": "m1", "message": "السلام عليكم", "from": {"username": "dad1"},
+                     "created_time": "2026-11-22T07:59:00+0000"}]}}]})
+        if path == "PAGE1/messages" and request.method == "POST":
+            return httpx.Response(200, json={"message_id": "M1"})
         if path == "ig_hashtag_search":
             return httpx.Response(200, json={"data": [{"id": "H1"}]})
         if path == "H1/top_media":

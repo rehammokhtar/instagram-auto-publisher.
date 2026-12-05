@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}القنوات{% endblock %}
+{% block content %}
+<h1>🔗 القنوات</h1>
+<p class="muted">إنستجرام هو القناة الأساسية. اربطي LinkedIn وTikTok، وبعدها من صفحة أي بوست اختاري «انشري كمان على»: الـ AI بيكتب كابشن مناسب لكل منصة، وبيتنشر بعد إنستجرام على طول.</p>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">📸 Instagram</h2>
+    <span class="badge {{ 'published' if settings.instagram_configured else 'failed' }}">{{ 'متوصل' if settings.instagram_configured else 'مش متوصل' }}</span></div>
+</div>
+
+{% for p, label in platforms.items() %}{% set ch = channels[p] %}
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">{{ '💼' if p == 'linkedin' else '🎵' }} {{ label }}</h2>
+    {% if ch %}<span class="badge published">متوصل: {{ ch.name }}</span>{% else %}<span class="badge">مش متوصل</span>{% endif %}
+  </div>
+  {% if ch %}
+    {% set exp = ch.auth.refresh_expires_at if p == 'tiktok' else ch.auth.expires_at %}
+    {% if exp %}{% set days = ((exp - now) / 86400)|round(0, 'floor')|int %}
+      <p class="small {{ 'down' if days < 7 }}">الربط صالح لمدة {{ days }} يوم{% if days < 7 %}: اربطيه تاني قريب{% endif %}.</p>{% endif %}
+    <div class="row"><a class="btn ghost small" href="/connect/{{ p }}">إعادة الربط</a>
+      <form method="post" action="/channels/{{ p }}/disconnect" onsubmit="return confirm('تفصلي {{ label }}؟')"><button class="ghost small">فصل</button></form></div>
+  {% elif ready[p] %}
+    <p><a class="btn" href="/connect/{{ p }}">اربطي {{ label }}</a></p>
+  {% else %}
+    <details class="small"><summary>إزاي أربطه؟ (مرة واحدة)</summary>
+    {% if p == 'linkedin' %}
+      <ol class="tight">
+        <li>linkedin.com/developers ← Create app (محتاجة صفحة شركة للتطبيق، ممكن صفحة الحضانة).</li>
+        <li>Products: ضيفي <b>Share on LinkedIn</b> و <b>Sign In with LinkedIn using OpenID Connect</b>.</li>
+        <li>Auth ← Redirect URL: <code dir="ltr">{{ redirect[p] }}</code></li>
+        <li>حطي <code>LINKEDIN_CLIENT_ID</code> و <code>LINKEDIN_CLIENT_SECRET</code> في الإعدادات، وارجعي هنا.</li>
+      </ol>
+      <p class="muted">النشر بيبقى على بروفايلك الشخصي. صفحة الشركة محتاجة موافقة LinkedIn على Community Management API، وبعدها ضيفي <code>LINKEDIN_ORG_ID</code>.</p>
+    {% else %}
+      <ol class="tight">
+        <li>developers.tiktok.com ← Manage apps ← Create app.</li>
+        <li>ضيفي <b>Login Kit</b> و <b>Content Posting API</b> (فعّلي Direct Post)، والصلاحيات <code>user.info.basic</code> و <code>video.publish</code>.</li>
+        <li>Redirect URI: <code dir="ltr">{{ redirect[p] }}</code></li>
+        <li>حطي <code>TIKTOK_CLIENT_KEY</code> و <code>TIKTOK_CLIENT_SECRET</code> في الإعدادات، وارجعي هنا.</li>
+      </ol>
+      <p class="muted">⚠️ لحد ما TikTok يراجع التطبيق، النشر بيكون على حساب <b>خاص (private)</b> بس، ولحد 5 مستخدمين في اليوم. بعد المراجعة تقدري تنشري عام.</p>
+    {% endif %}
+    </details>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

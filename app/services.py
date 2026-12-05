@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,7 @@ from pathlib import Path
 
 import shutil
 import tempfile
+import time
 
 from PIL import Image, ImageFilter, ImageOps
 
@@ -25,7 +28,8 @@ from .db import Database, now_iso
 from .generate import GenerationError, MediaGenerator
 from .instagram import InstagramClient, InstagramError
 from .reels import VIDEO_EXT, ReelError, Scene, build_reel, extract_frames, probe_duration
-from .sources import DriveSource, FolderSource, MediaSource, SourceError, service_account_token_provider
+from .sources import (DriveSource, FolderSource, MediaSource, RemoteFile, SourceError,
+                      service_account_token_provider)
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +63,41 @@ class ServiceError(RuntimeError):
 
 class Services:
     def __init__(self, settings: Settings, db: Database, ai: ContentAI, ig: InstagramClient,
-                 generator: MediaGenerator | None = None):
+                 generator: MediaGenerator | None = None, other_ais: dict[str, ContentAI] | None = None):
         self.settings = settings
         self.db = db
-        self.ai = ai
+        self.ais: dict[str, ContentAI] = {"claude": ai, **(other_ais or {})}
+        for model in self.ais.values():
+            model.skills = self.skills_for
         self.ig = ig
         self.generator = generator
+
+    PROVIDERS = {"claude": "Claude (Anthropic)", "openai": "ChatGPT (OpenAI)", "gemini": "Gemini (Google)"}
+    PROVIDER_KEYS = {"claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
+
+    @property
+    def ai_provider(self) -> str:
+        """Which AI writes: the Brand page choice, else AI_PROVIDER; Claude if the choice isn't set up."""
+        choice = self.db.get_setting("ai_provider") or self.settings.ai_provider
+        return choice if choice in self.ais else "claude"
+
+    @property
+    def ai(self) -> ContentAI:
+        return self.ais[self.ai_provider]
+
+    # ------------------------------------------------------------ skills
+
+    def skills_for(self, target: str) -> str:
+        from .skills import combine
+        rows = [s for s in self.db.query("SELECT * FROM skills WHERE enabled = 1 ORDER BY id")
+                if target in (s["targets"] or [])]
+        return combine(rows)
+
+    def add_skill(self, parsed, targets: list[str], source: str = "") -> int:
+        from .skills import TARGETS
+        targets = [t for t in targets if t in TARGETS] or ["posts"]
+        return self.db.insert("skills", name=parsed.name, description=parsed.description, content=parsed.content,
+                              targets=targets, enabled=1, source=source[:300], created_at=now_iso())
 
     # ------------------------------------------------------------ brand
 
@@ -109,17 +142,10 @@ class Services:
         # Instagram only accepts JPEG for image posts, so normalise everything on upload.
         filename = f"{uuid.uuid4().hex}.jpg"
         path = self.settings.media_dir / filename
-        tmp = path.with_suffix(".upload")
-        tmp.write_bytes(data)
         try:
-            with Image.open(tmp) as img:
-                img = ImageOps.exif_transpose(img).convert("RGB")
-                img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-                img.save(path, "JPEG", quality=92)
+            save_jpeg(data, path)
         except Exception as e:  # PIL raises many types for bad files
             raise ServiceError(f"Could not read image {original_name}: {e}") from e
-        finally:
-            tmp.unlink(missing_ok=True)
 
         media_id = self.db.insert("media", filename=filename, original_name=original_name, kind="image",
                                   description="", tags=[], created_at=now_iso(), **origin)
@@ -231,6 +257,40 @@ class Services:
         if result["added"] or result["removed"] or result["errors"]:
             log.info("Folder sync: %s", result)
         return result
+
+    def ensure_local(self, media_ids, sources: list[MediaSource] | None = None) -> None:
+        """Re-download files that came from an approved folder but aren't on disk.
+
+        The cloud runner keeps only the database and created files between runs; photos and videos from
+        the approved folder are fetched again when a post needs them. Locally this is a no-op.
+        """
+        missing = []
+        for mid in {int(i) for i in media_ids if i}:
+            m = self.db.get("media", mid)
+            if m and m.get("source_key") and not (self.settings.media_dir / m["filename"]).exists():
+                missing.append(m)
+        if not missing:
+            return
+        by_name = {s.name: s for s in (self.media_sources() if sources is None else sources)}
+        for m in missing:
+            src = by_name.get(m["source"])
+            if not src:
+                raise ServiceError(f"{m['original_name'] or m['filename']}: approved folder is not configured")
+            try:
+                data = src.read(RemoteFile(key=m["source_key"], name=m["filename"], size=0))
+            except (SourceError, OSError) as e:  # e.g. the file was removed from the approved folder
+                raise ServiceError(f"{m['original_name'] or m['filename']}: {e}") from e
+            path = self.settings.media_dir / m["filename"]
+            if m["kind"] == "image":
+                save_jpeg(data, path)  # same normalisation add_media did
+            else:
+                path.write_bytes(data)
+
+    def post_media_ids(self, post: dict) -> set[int]:
+        ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
+        if post.get("audio_id"):
+            ids.add(post["audio_id"])
+        return ids
 
     def remove_media(self, media_id: int) -> None:
         m = self.db.get("media", media_id)
@@ -380,6 +440,309 @@ class Services:
             updated += 1
         return updated
 
+    def sync_account(self, insight_posts: int = 25) -> dict:
+        """Daily follower snapshot + every recent post on the account with its numbers.
+
+        Covers posts published outside the app too, so the dashboard shows the whole account.
+        """
+        info = self.ig.account_info()
+        now = now_iso()
+        if info.get("username"):
+            self.db.set_setting("ig_username", info["username"])
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO account_stats (day, followers, follows, media_count, created_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(day) DO UPDATE SET followers=excluded.followers, follows=excluded.follows, "
+                "media_count=excluded.media_count, created_at=excluded.created_at",
+                (now[:10], info.get("followers_count"), info.get("follows_count"), info.get("media_count"), now))
+        ours = {p["ig_media_id"]: p["id"] for p in self.db.query(
+            "SELECT id, ig_media_id FROM posts WHERE ig_media_id IS NOT NULL")}
+        media = self.ig.recent_media()
+        for i, m in enumerate(media):
+            insights = None
+            if i < insight_posts:  # one API call per post: only the newest ones
+                try:
+                    insights = self.ig.media_insights(m["id"])
+                except InstagramError as e:
+                    log.warning("Insights for media %s failed: %s", m["id"], e)
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO ig_media (id, caption, media_type, product_type, permalink, timestamp, like_count, "
+                    "comments_count, thumb_url, insights, post_id, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET caption=excluded.caption, like_count=excluded.like_count, "
+                    "comments_count=excluded.comments_count, thumb_url=excluded.thumb_url, "
+                    "insights=COALESCE(excluded.insights, ig_media.insights), post_id=excluded.post_id, "
+                    "synced_at=excluded.synced_at",
+                    (m["id"], m.get("caption") or "", m.get("media_type"), m.get("media_product_type"),
+                     m.get("permalink"), m.get("timestamp"), m.get("like_count") or 0, m.get("comments_count") or 0,
+                     m.get("thumbnail_url") or m.get("media_url"),
+                     json.dumps(insights) if insights else None, ours.get(m["id"]), now))
+            if insights and m["id"] in ours:
+                self.db.update("posts", ours[m["id"]], insights=insights, insights_at=now)
+        return {"followers": info.get("followers_count"), "posts": len(media)}
+
+    # ------------------------------------------------------------ inbox
+
+    def own_username(self) -> str:
+        """Our Instagram username, to tell our replies apart from other people's."""
+        me = self.db.get_setting("ig_username")
+        if not me:
+            try:
+                me = self.ig.account_info().get("username") or ""
+            except InstagramError as e:
+                log.warning("Could not read our username: %s", e)
+            if me:
+                self.db.set_setting("ig_username", me)
+        return me
+
+    def sync_comments(self, media_limit: int = 15) -> int:
+        """Pull comments on our newest posts. A comment counts as answered once we replied to it."""
+        me = self.own_username()
+        media = self.db.query("SELECT id FROM ig_media ORDER BY timestamp DESC LIMIT ?", (media_limit,))
+        if not media:
+            media = [{"id": m["id"]} for m in self.ig.recent_media(media_limit)]
+        count, now = 0, now_iso()
+        for m in media:
+            try:
+                comments = self.ig.media_comments(m["id"])
+            except InstagramError as e:
+                log.warning("Comments for %s failed: %s", m["id"], e)
+                continue
+            for c in comments:
+                if me and c.get("username") == me:
+                    continue  # our own top-level comment
+                ours = [r for r in (c.get("replies") or {}).get("data", []) if me and r.get("username") == me]
+                with self.db.connect() as conn:
+                    conn.execute(
+                        "INSERT INTO comments (id, media_id, username, text, timestamp, replied, our_reply, synced_at) "
+                        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text, "
+                        "replied=MAX(comments.replied, excluded.replied), "
+                        "our_reply=COALESCE(excluded.our_reply, comments.our_reply), synced_at=excluded.synced_at",
+                        (c["id"], m["id"], c.get("username"), c.get("text") or "", c.get("timestamp"),
+                         int(bool(ours)), ours[-1]["text"] if ours else None, now))
+                count += 1
+        return count
+
+    def sync_dms(self) -> int:
+        """Instagram DMs through the linked Facebook Page (needs FB_PAGE_ID)."""
+        page = self.settings.fb_page_id
+        if not page:
+            return 0
+        me = self.own_username()
+        now = now_iso()
+        threads = self.ig.conversations(page)
+        for t in threads:
+            msgs = sorted((t.get("messages") or {}).get("data", []), key=lambda x: x.get("created_time", ""))
+            others = [p for p in (t.get("participants") or {}).get("data", []) if p.get("username") != me]
+            other = others[0] if others else {}
+            simple = [{"from_me": (x.get("from") or {}).get("username") == me, "text": x.get("message") or "",
+                       "time": x.get("created_time")} for x in msgs]
+            last_from_me = int(bool(simple and simple[-1]["from_me"]))
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO dm_threads (id, username, user_id, updated_time, last_from_me, messages, synced_at) "
+                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_time=excluded.updated_time, "
+                    "last_from_me=excluded.last_from_me, messages=excluded.messages, synced_at=excluded.synced_at, "
+                    "suggestion=CASE WHEN excluded.updated_time != dm_threads.updated_time THEN NULL "
+                    "ELSE dm_threads.suggestion END",
+                    (t["id"], other.get("username"), other.get("id"), t.get("updated_time"), last_from_me,
+                     json.dumps(simple, ensure_ascii=False), now))
+        return len(threads)
+
+    def suggest_comment_reply(self, comment_id: str) -> dict:
+        c = self.db.get("comments", comment_id)
+        if not c:
+            raise ServiceError("الكومنت مش موجود")
+        post = self.db.get("ig_media", c["media_id"]) or {}
+        s = self.ai.suggest_reply(c["text"], f"The comment is on our post: {(post.get('caption') or '')[:600]}",
+                                  self.brand_profile(), "comment")
+        self.db.update("comments", comment_id, suggestion=s.model_dump())
+        return s.model_dump()
+
+    def reply_to_comment(self, comment_id: str, text: str) -> None:
+        text = text.strip()
+        if not text:
+            raise ServiceError("اكتبي الرد الأول")
+        try:
+            self.ig.reply_comment(comment_id, text[:2200])
+        except InstagramError as e:
+            raise ServiceError(f"الرد منزلش: {e}") from e
+        self.db.update("comments", comment_id, replied=1, our_reply=text, suggestion=None)
+
+    def hide_comment(self, comment_id: str) -> None:
+        try:
+            self.ig.hide_comment(comment_id)
+        except InstagramError as e:
+            raise ServiceError(f"مقدرناش نخفي الكومنت: {e}") from e
+        self.db.update("comments", comment_id, hidden=1, suggestion=None)
+
+    def suggest_dm_reply(self, thread_id: str) -> dict:
+        t = self.db.get("dm_threads", thread_id)
+        if not t:
+            raise ServiceError("المحادثة مش موجودة")
+        history = "\n".join(f"{'Us' if m['from_me'] else 'Them'}: {m['text']}" for m in t["messages"][-10:])
+        last = next((m["text"] for m in reversed(t["messages"]) if not m["from_me"]), "")
+        s = self.ai.suggest_reply(last, f"DM conversation (newest last):\n{history}", self.brand_profile(), "DM")
+        self.db.update("dm_threads", thread_id, suggestion=s.model_dump())
+        return s.model_dump()
+
+    def send_dm_reply(self, thread_id: str, text: str) -> None:
+        t = self.db.get("dm_threads", thread_id)
+        if not t or not t.get("user_id"):
+            raise ServiceError("المحادثة مش موجودة")
+        if not text.strip():
+            raise ServiceError("اكتبي الرد الأول")
+        try:
+            self.ig.send_dm(self.settings.fb_page_id, t["user_id"], text.strip()[:1000])
+        except InstagramError as e:
+            raise ServiceError(f"الرسالة متبعتتش: {e}") from e
+        msgs = t["messages"] + [{"from_me": True, "text": text.strip(), "time": now_iso()}]
+        self.db.update("dm_threads", thread_id, messages=msgs, last_from_me=1, suggestion=None)
+
+    # ------------------------------------------------------------ LinkedIn & TikTok
+
+    def channel(self, platform: str) -> dict | None:
+        rows = self.db.query("SELECT * FROM channels WHERE platform = ?", (platform,))
+        return rows[0] if rows else None
+
+    def save_channel(self, platform: str, name: str, auth: dict) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO channels (platform, name, auth, connected_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(platform) DO UPDATE SET name=excluded.name, auth=excluded.auth, "
+                "connected_at=excluded.connected_at",
+                (platform, name, json.dumps(auth), now_iso()))
+
+    def linkedin_client(self):
+        from .channels import ChannelError, LinkedInClient
+        ch = self.channel("linkedin")
+        if not ch:
+            raise ChannelError("LinkedIn مش متوصل")
+        if ch["auth"].get("expires_at", 0) < time.time():
+            raise ChannelError("ربط LinkedIn انتهى (كل 60 يوم). اربطيه تاني من صفحة القنوات.")
+        org = self.settings.linkedin_org_id
+        author = f"urn:li:organization:{org}" if org else ch["auth"]["person"]
+        return LinkedInClient(ch["auth"]["access_token"], author, self.settings.linkedin_version,
+                              http=getattr(self, "channel_http", None))
+
+    def tiktok_client(self):
+        from .channels import ChannelError, TikTokClient, tiktok_token
+        ch = self.channel("tiktok")
+        if not ch:
+            raise ChannelError("TikTok مش متوصل")
+        auth = ch["auth"]
+        if auth.get("expires_at", 0) - 300 < time.time():  # access tokens last a day: refresh quietly
+            if auth.get("refresh_expires_at", 0) < time.time():
+                raise ChannelError("ربط TikTok انتهى. اربطيه تاني من صفحة القنوات.")
+            new = tiktok_token(self.settings.tiktok_client_key, self.settings.tiktok_client_secret,
+                               getattr(self, "channel_http", None), refresh_token=auth["refresh_token"])
+            auth = {**auth, **new}
+            self.save_channel("tiktok", ch["name"], auth)
+        return TikTokClient(auth["access_token"], http=getattr(self, "channel_http", None))
+
+    def add_crosspost(self, post_id: int, platform: str, options: dict | None = None) -> int:
+        from .channels import PLATFORMS
+        post = self.db.get("posts", post_id)
+        if not post or platform not in PLATFORMS:
+            raise ServiceError("مش موجود")
+        if not self.channel(platform):
+            raise ServiceError(f"{PLATFORMS[platform]} مش متوصل. اربطيه من صفحة القنوات.")
+        if platform == "tiktok" and post["post_type"] != "reel":
+            raise ServiceError("TikTok بياخد فيديو بس: اعملي البوست ريل.")
+        if self.db.query("SELECT id FROM crossposts WHERE post_id = ? AND platform = ?", (post_id, platform)):
+            raise ServiceError("متضاف قبل كده")
+        adapted = self.ai.adapt_caption(post["caption"], post["hashtags"], platform, self.brand_profile())
+        return self.db.insert("crossposts", post_id=post_id, platform=platform, caption=adapted.text,
+                              options={**(options or {}), "hashtags": adapted.hashtags}, status="pending",
+                              created_at=now_iso())
+
+    def publish_crosspost(self, cid: int) -> str:
+        from .channels import ChannelError, linkedin_commentary
+        cp = self.db.get("crossposts", cid)
+        if not cp or cp["status"] not in ("pending", "failed"):
+            raise ServiceError("مش جاهز للنشر")
+        with self.db.connect() as conn:  # claim it, so it can't go out twice
+            if conn.execute("UPDATE crossposts SET status='publishing', error=NULL WHERE id=? AND status IN "
+                            "('pending','failed')", (cid,)).rowcount != 1:
+                raise ServiceError("بيتنشر دلوقتي")
+        post = self.db.get("posts", cp["post_id"])
+        opts, ai_media = cp["options"] or {}, self.uses_generated_media(post)
+        try:
+            video = self.settings.media_dir / post["video_filename"] if post.get("video_filename") else None
+            if cp["platform"] == "linkedin":
+                text = cp["caption"] + (f"\n\n{AI_DISCLOSURE}" if ai_media else "")
+                images = None
+                if post["post_type"] != "reel":
+                    self.ensure_local(post["media_ids"])
+                    images = [self.settings.media_dir / self.feed_version(m) for m in
+                              (self.db.get("media", i) for i in post["media_ids"]) if m]
+                remote = self.linkedin_client().publish(linkedin_commentary(text, opts.get("hashtags")),
+                                                        images=images, video=video if not images else None,
+                                                        title=(post["caption"] or "").splitlines()[0][:200])
+            else:
+                if not opts.get("privacy_level"):
+                    raise ServiceError("اختاري مين يشوف الفيديو على TikTok الأول")
+                if not video or not video.exists():
+                    raise ServiceError("فيديو الريل مش موجود")
+                client = self.tiktok_client()
+                allowed = client.creator_info().get("privacy_level_options") or []
+                if opts["privacy_level"] not in allowed:
+                    raise ServiceError(f"اختيار الخصوصية مش متاح للحساب ده دلوقتي ({', '.join(allowed)})")
+                tags = " ".join(f"#{h}" for h in opts.get("hashtags", []))
+                remote = client.publish_video(video, f"{cp['caption']} {tags}".strip(), opts["privacy_level"],
+                                              disable_comment=bool(opts.get("disable_comment")),
+                                              disable_duet=bool(opts.get("disable_duet")),
+                                              disable_stitch=bool(opts.get("disable_stitch")), is_aigc=ai_media)
+                client.wait_published(remote)
+        except (ChannelError, ServiceError, InstagramError, OSError) as e:
+            self.db.update("crossposts", cid, status="failed", error=str(e))
+            raise ServiceError(str(e)) from e
+        self.db.update("crossposts", cid, status="published", remote_id=remote, published_at=now_iso())
+        return remote
+
+    def publish_crossposts(self, post_id: int) -> None:
+        """After the Instagram post went out. A failure here never undoes or blocks Instagram."""
+        for cp in self.db.query("SELECT id, platform FROM crossposts WHERE post_id = ? AND status = 'pending'",
+                                (post_id,)):
+            try:
+                self.publish_crosspost(cp["id"])
+            except ServiceError as e:
+                log.error("Cross-post %s to %s failed: %s", cp["id"], cp["platform"], e)
+            except Exception:  # never let a channel crash publishing
+                log.exception("Cross-post %s crashed", cp["id"])
+                self.db.update("crossposts", cp["id"], status="failed", error="unexpected error, see logs")
+
+    # ------------------------------------------------------------ agent chat
+
+    def agent_context(self) -> str:
+        from .analytics import summary_for_ai
+        upcoming = self.db.query(
+            "SELECT * FROM posts WHERE status IN ('draft', 'approved') ORDER BY scheduled_at LIMIT 10")
+        lines = [summary_for_ai(self.db), "Upcoming posts:"]
+        lines += [f"- #{p['id']} {p['status']} {p['post_type']} at {p['scheduled_at'] or '-'} "
+                  f"(score {(p.get('quality') or {}).get('average', '-')}): {(p['caption'] or '').splitlines()[0][:100] if p['caption'] else ''}"
+                  for p in upcoming] or ["- none"]
+        waiting = self.db.query("SELECT COUNT(*) AS n FROM comments WHERE replied = 0 AND hidden = 0")[0]["n"]
+        dms = self.db.query("SELECT COUNT(*) AS n FROM dm_threads WHERE last_from_me = 0")[0]["n"]
+        lines.append(f"Inbox: {waiting} unanswered comments, {dms} DMs waiting.")
+        for kind in ("trends", "competitors"):
+            r = self.db.latest_report(kind)
+            if r:
+                lines.append(f"Latest {kind} report ({r['created_at'][:10]}): {r['data'].get('summary', '')[:800]}")
+        return "\n".join(lines)
+
+    def ask_agent(self, question: str) -> dict:
+        question = question.strip()
+        if not question:
+            raise ServiceError("اكتبي سؤالك")
+        history = self.db.query("SELECT role, content FROM chat_messages ORDER BY id DESC LIMIT 12")[::-1]
+        reply = self.ai.agent_chat(question, history, self.agent_context(), self.brand_profile())
+        now = now_iso()
+        self.db.insert("chat_messages", role="user", content=question, ideas=[], created_at=now)
+        mid = self.db.insert("chat_messages", role="assistant", content=reply.answer,
+                             ideas=[i.model_dump() for i in reply.post_ideas], created_at=now)
+        return self.db.get("chat_messages", mid)
+
     def performance_notes(self) -> str:
         """Short summary of our best and worst posts by saves+shares per reach."""
         rows = [p for p in self.db.query("SELECT * FROM posts WHERE insights IS NOT NULL") if p["insights"]]
@@ -415,6 +778,7 @@ class Services:
 
     def render_reel(self, post_id: int) -> str:
         post = self.db.get("posts", post_id)
+        self.ensure_local(self.post_media_ids(post))
         scenes, notes = [], []
         voice_on = bool(post.get("voiceover_on")) and self.generator is not None
         for s in post["reel_scenes"]:
@@ -452,9 +816,7 @@ class Services:
         self.db.update("posts", post_id, status="approved", scheduled_at=when, error=None)
 
     def uses_generated_media(self, post: dict) -> bool:
-        ids = set(post["media_ids"]) | {s["media_id"] for s in post.get("reel_scenes") or []}
-        if post.get("audio_id"):
-            ids.add(post["audio_id"])
+        ids = self.post_media_ids(post)
         if not ids:
             return False
         marks = ",".join("?" * len(ids))
@@ -487,6 +849,8 @@ class Services:
             raise ServiceError("Post is not approved or is already being published")
         post = self.db.get("posts", post_id)
         try:
+            if post["post_type"] != "reel":
+                self.ensure_local(post["media_ids"])
             caption = self.full_caption(post)
             urls, stills = [], []  # stills: JPEG for each item (video -> its thumbnail), used as reel cover
             for mid in post["media_ids"]:
@@ -511,6 +875,7 @@ class Services:
             self.db.update("posts", post_id, status="failed", error=str(e))
             raise ServiceError(str(e)) from e
         self.db.update("posts", post_id, status="published", ig_media_id=ig_id)
+        self.publish_crossposts(post_id)
         return ig_id
 
     def publish_due(self) -> list[int]:
@@ -567,6 +932,14 @@ class Services:
         report["seed_hashtags"] = seed_hashtags
         self.db.insert("reports", kind="trends", data=report, created_at=now_iso())
         return report
+
+
+def save_jpeg(data: bytes, path: Path) -> None:
+    """Instagram only accepts JPEG for image posts: upright, RGB, at most MAX_IMAGE_SIDE px."""
+    with Image.open(io.BytesIO(data)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+        img.save(path, "JPEG", quality=92)
 
 
 def normalize_time(value: str, tz_offset_minutes: int | None = None) -> str:

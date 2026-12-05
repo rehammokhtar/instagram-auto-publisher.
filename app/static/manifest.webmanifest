@@ -1,0 +1,11 @@
+{
+  "name": "Auto-Publisher",
+  "short_name": "Agent",
+  "start_url": "/",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#f6f5f8",
+  "theme_color": "#c1358b",
+  "icons": [{"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

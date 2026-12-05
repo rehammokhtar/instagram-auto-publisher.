@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}المهارات{% endblock %}
+{% block content %}
+<h1>🧠 المهارات (Skills)</h1>
+<p class="muted">المهارة = تعليمات أو أسلوب شغل بيمشي عليه الـ AI (زي ملفات <code>SKILL.md</code> بتاعة Claude). اختاري هتشتغل فين: كتابة البوستات، الردود، الـ Agent، أو البحث. الـ scripts اللي جوه المهارة مش بتشتغل هنا، النص بس.</p>
+
+{% for t, label in targets.items() %}{% if usage[t] > limit %}<div class="flash err">مهارات «{{ label }}» أطول من الحد، فالأقدم بس هي اللي بتتبعت. اقفلي اللي مش محتاجاها.</div>{% endif %}{% endfor %}
+
+<details class="card" {{ 'open' if not skills }}>
+  <summary><b>+ ضيفي مهارة</b></summary>
+  <form method="post" action="/skills" enctype="multipart/form-data" data-slow="بنضيفها...">
+    <label>ارفعي ملف (<code>SKILL.md</code> أو <code>.zip</code>)</label>
+    <input type="file" name="file" accept=".md,.markdown,.txt,.zip">
+    <label>أو لينك (مثلاً SKILL.md على GitHub)</label>
+    <input type="text" name="url" placeholder="https://github.com/.../SKILL.md" dir="ltr">
+    <label>أو الصقي النص</label>
+    <textarea name="text" rows="5" placeholder="---&#10;name: my-skill&#10;description: ...&#10;---&#10;التعليمات..."></textarea>
+    <label>تشتغل في</label>
+    <div class="row">{% for t, label in targets.items() %}<label class="check"><input type="checkbox" name="targets" value="{{ t }}" {{ 'checked' if t == 'posts' }}> {{ label }}</label>{% endfor %}</div>
+    <p><button>ضيفي</button></p>
+  </form>
+</details>
+
+{% for s in skills %}
+<div class="card {{ '' if s.enabled else 'off' }}">
+  <div class="row" style="justify-content:space-between">
+    <div><b>{{ s.name }}</b> {% if not s.enabled %}<span class="badge">مقفولة</span>{% endif %}
+      <div class="small muted">{{ s.description }}</div></div>
+    <form method="post" action="/skills/{{ s.id }}/toggle"><button class="ghost small">{{ 'اقفليها' if s.enabled else 'شغليها' }}</button></form>
+  </div>
+  <div class="row small">{% for t in s.targets %}<span class="badge approved">{{ targets[t] }}</span>{% endfor %}<span class="muted">{{ "{:,}".format(s.content|length) }} حرف</span>{% if s.source %}<span class="muted" dir="ltr">{{ s.source[:60] }}</span>{% endif %}</div>
+  <details><summary class="small">تعديل</summary>
+    <form method="post" action="/skills/{{ s.id }}/edit">
+      <label>الاسم</label><input type="text" name="name" value="{{ s.name }}">
+      <label>تشتغل في</label>
+      <div class="row">{% for t, label in targets.items() %}<label class="check"><input type="checkbox" name="targets" value="{{ t }}" {{ 'checked' if t in s.targets }}> {{ label }}</label>{% endfor %}</div>
+      <label>التعليمات</label><textarea name="content" rows="10" dir="auto">{{ s.content }}</textarea>
+      <div class="row" style="margin-top:8px"><button>احفظي</button>
+        <button class="danger" formaction="/skills/{{ s.id }}/delete" onclick="return confirm('تمسحي المهارة؟')">مسح</button></div>
+    </form>
+  </details>
+</div>
+{% else %}
+<div class="card muted">لسه مفيش مهارات. أمثلة: أسلوب كتابة الكابشن بتاعك، قواعد الرد على الأهالي، طريقة كتابة سكريبت الريل، أو مهارات جاهزة من GitHub.</div>
+{% endfor %}
+<p class="muted small">كل مهارة مقفولة مش بتتبعت. المهارات الطويلة بتزود تكلفة كل طلب للـ AI، فشغلي بس اللي محتاجاها.</p>
+{% endblock %}
