@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}الرسايل{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>💬 الرسايل والكومنتات</h1>
+  <form method="post" action="/inbox/sync?tab={{ tab }}" data-slow="بنسحب الجديد..."><button class="ghost">🔄 هاتي الجديد</button></form>
+</div>
+<div class="row">
+  <a class="chip {{ 'on' if tab == 'comments' }}" href="/inbox?tab=comments">كومنتات {% if waiting_comments %}<b class="count">{{ waiting_comments }}</b>{% endif %}</a>
+  <a class="chip {{ 'on' if tab == 'dms' }}" href="/inbox?tab=dms">رسايل DM {% if waiting_dms %}<b class="count">{{ waiting_dms }}</b>{% endif %}</a>
+  <a class="chip small {{ 'on' if show_all }}" href="/inbox?tab={{ tab }}{{ '' if show_all else '&all=1' }}">{{ 'اللي مستني رد بس' if show_all else 'اعرضي الكل' }}</a>
+</div>
+
+{% macro suggestion_box(s) %}
+  {% if s %}
+  <div class="suggest">
+    <div class="small"><span class="badge">{{ s.category }}</span>{% if s.needs_human %} <span class="badge failed">⚠️ محتاج مراجعتك</span>{% endif %}{% if s.note %} <span class="muted">{{ s.note }}</span>{% endif %}</div>
+  </div>
+  {% endif %}
+{% endmacro %}
+
+{% if tab == 'comments' %}
+  {% for c in comments %}
+  <div class="card msg {{ 'done' if c.replied or c.hidden }}">
+    <div class="row small muted"><b>@{{ c.username }}</b><span data-utc="{{ c.timestamp }}">{{ c.timestamp }}</span>
+      {% set m = media.get(c.media_id) %}{% if m %}<a href="{{ m.permalink }}" target="_blank" rel="noopener">على: {{ (m.caption or '—')[:40] }}</a>{% endif %}
+      {% if c.replied %}<span class="badge published">اترد عليه</span>{% endif %}{% if c.hidden %}<span class="badge">مخفي</span>{% endif %}</div>
+    <p class="msgtext">{{ c.text }}</p>
+    {% if c.our_reply %}<p class="small">↩️ {{ c.our_reply }}</p>{% endif %}
+    {% if not c.replied and not c.hidden %}
+      {{ suggestion_box(c.suggestion) }}
+      <form method="post" action="/inbox/comments/{{ c.id }}/reply">
+        <textarea name="text" rows="2" placeholder="اكتبي ردك...">{{ c.suggestion.reply if c.suggestion else '' }}</textarea>
+        <div class="row" style="margin-top:6px"><button>ابعتي الرد</button>
+          <button class="ghost" formaction="/inbox/comments/{{ c.id }}/suggest" data-wait="✨ بيكتب...">✨ اقترحي رد</button>
+          <button class="ghost" formaction="/inbox/comments/{{ c.id }}/hide" onclick="return confirm('تخفي الكومنت ده؟')">🙈 إخفاء</button></div>
+      </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="card muted">{{ 'مفيش كومنتات مستنية رد 🎉' if synced else 'دوسي «هاتي الجديد». محتاج صلاحية instagram_manage_comments في التوكن.' }}</div>
+  {% endfor %}
+{% else %}
+  {% if not settings.fb_page_id %}
+  <div class="card">عشان الـ DMs تشتغل: ضيفي <code>FB_PAGE_ID</code> (رقم صفحة الفيسبوك المربوطة بالإنستجرام) وصلاحية <code>instagram_manage_messages</code> في التوكن.</div>
+  {% endif %}
+  {% for t in threads %}
+  <div class="card msg {{ 'done' if t.last_from_me }}">
+    <div class="row small muted"><b>@{{ t.username or '؟' }}</b><span data-utc="{{ t.updated_time }}">{{ t.updated_time }}</span>{% if not t.last_from_me %}<span class="badge failed">مستني رد</span>{% endif %}</div>
+    <div class="thread">{% for m in t.messages[-6:] %}<div class="bubble {{ 'me' if m.from_me }}">{{ m.text }}</div>{% endfor %}</div>
+    {{ suggestion_box(t.suggestion) }}
+    <form method="post" action="/inbox/dms/{{ t.id }}/reply">
+      <textarea name="text" rows="2" placeholder="اكتبي ردك...">{{ t.suggestion.reply if t.suggestion else '' }}</textarea>
+      <div class="row" style="margin-top:6px"><button>ابعتي</button>
+        <button class="ghost" formaction="/inbox/dms/{{ t.id }}/suggest" data-wait="✨ بيكتب...">✨ اقترحي رد</button></div>
+    </form>
+  </div>
+  {% else %}
+  <div class="card muted">مفيش رسايل.</div>
+  {% endfor %}
+  <p class="muted small">إنستجرام بيسمح بالرد على الـ DM خلال 24 ساعة من آخر رسالة من الشخص.</p>
+{% endif %}
+{% endblock %}

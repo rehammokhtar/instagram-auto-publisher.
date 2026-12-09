@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import statistics
 import time
@@ -137,6 +138,49 @@ class InstagramClient:
         rows = self._request("GET", f"{media_id}/insights", metric="reach,saved,shares,total_interactions")
         return {r["name"]: (r.get("values") or [{}])[0].get("value", r.get("total_value", {}).get("value"))
                 for r in rows.get("data", [])}
+
+    def account_info(self) -> dict:
+        """Our own profile numbers."""
+        return self._request("GET", self.user_id, fields="username,followers_count,follows_count,media_count")
+
+    def recent_media(self, limit: int = 50) -> list[dict]:
+        """Our latest posts, including ones published outside this app."""
+        fields = ("id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count,"
+                  "thumbnail_url,media_url")
+        return self._request("GET", f"{self.user_id}/media", fields=fields, limit=limit).get("data", [])
+
+    # ------------------------------------------------------------ inbox
+    # Comments need the instagram_manage_comments permission; DMs need instagram_manage_messages
+    # and go through the Facebook Page linked to the account.
+
+    def media_comments(self, media_id: str, limit: int = 50) -> list[dict]:
+        return self._request(
+            "GET", f"{media_id}/comments", limit=limit,
+            fields="id,text,username,timestamp,like_count,replies{id,text,username,timestamp}",
+        ).get("data", [])
+
+    def reply_comment(self, comment_id: str, message: str) -> str:
+        if self.dry_run:
+            return self._fake("comment reply", comment_id, message)
+        return self._request("POST", f"{comment_id}/replies", message=message)["id"]
+
+    def hide_comment(self, comment_id: str, hide: bool = True) -> None:
+        if not self.dry_run:
+            self._request("POST", comment_id, hide="true" if hide else "false")
+
+    def conversations(self, page_id: str, limit: int = 25) -> list[dict]:
+        return self._request(
+            "GET", f"{page_id}/conversations", platform="instagram", limit=limit,
+            fields="id,updated_time,participants,messages.limit(10){id,message,from,created_time}",
+        ).get("data", [])
+
+    def send_dm(self, page_id: str, recipient_id: str, text: str) -> str:
+        if self.dry_run:
+            return self._fake("dm", recipient_id, text)
+        body = self._request("POST", f"{page_id}/messages", messaging_type="RESPONSE",
+                             recipient=json.dumps({"id": recipient_id}),
+                             message=json.dumps({"text": text}, ensure_ascii=False))
+        return body.get("message_id", "")
 
     def hashtag_top_media(self, hashtag: str, limit: int = 15) -> dict:
         """Top posts for a hashtag. Instagram allows 30 unique hashtags per 7 days per account."""

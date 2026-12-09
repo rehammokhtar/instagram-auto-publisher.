@@ -39,6 +39,48 @@
   {% endfor %}
 </div>
 {% endif %}
+<div class="card" id="channels">
+  <h2>🔗 انشري كمان على</h2>
+  {% if not connected %}<p class="muted small">اربطي LinkedIn أو TikTok من <a href="/channels">صفحة القنوات</a>.</p>{% endif %}
+  {% for p in connected %}{% set cp = crossposts.get(p) %}
+  <div class="crosspost">
+    <div class="row" style="justify-content:space-between"><b>{{ platforms[p] }}</b>
+      {% if cp %}<span class="badge {{ cp.status }}">{{ cp.status }}</span>{% endif %}</div>
+    {% if cp %}
+      {% if cp.error %}<div class="flash err small">{{ cp.error }}</div>{% endif %}
+      {% if cp.status == 'published' %}
+        <p class="small">{{ cp.caption }}</p><p class="muted small" dir="ltr">{{ cp.remote_id }}</p>
+      {% else %}
+      <form method="post" action="/crossposts/{{ cp.id }}/edit">
+        <textarea name="caption" rows="5" dir="auto">{{ cp.caption }}</textarea>
+        <label>الهاشتاجات</label><input type="text" name="hashtags" value="{{ (cp.options.hashtags or [])|join(' ') }}">
+        {% if p == 'tiktok' %}
+          <label>مين يشوف الفيديو؟ (لازم تختاري)</label>
+          <select name="privacy_level" required>
+            <option value="" {{ 'selected' if not cp.options.privacy_level }} disabled>اختاري...</option>
+            {% for o in tiktok_privacy %}<option value="{{ o }}" {{ 'selected' if cp.options.privacy_level == o }}>{{ o }}</option>{% endfor %}
+          </select>
+          {% if tiktok_err %}<p class="small down">{{ tiktok_err }}</p>{% endif %}
+          <div class="row small"><label class="check"><input type="checkbox" name="disable_comment" value="1" {{ 'checked' if cp.options.disable_comment }}> بدون كومنتات</label>
+            <label class="check"><input type="checkbox" name="disable_duet" value="1" {{ 'checked' if cp.options.disable_duet }}> بدون Duet</label>
+            <label class="check"><input type="checkbox" name="disable_stitch" value="1" {{ 'checked' if cp.options.disable_stitch }}> بدون Stitch</label></div>
+          <p class="muted small">بالنشر بتوافقي على <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">Music Usage Confirmation</a> بتاع TikTok.</p>
+        {% endif %}
+        <div class="row" style="margin-top:6px"><button>احفظي</button>
+          {% if post.status == 'published' %}<button class="ghost" formaction="/crossposts/{{ cp.id }}/publish" data-wait="⏳ بينشر...">انشري دلوقتي</button>
+          {% else %}<span class="muted small">هيتنشر بعد إنستجرام على طول.</span>{% endif %}
+          <button class="ghost" formaction="/crossposts/{{ cp.id }}/delete" formnovalidate>شيليه</button></div>
+      </form>
+      {% endif %}
+    {% elif p == 'tiktok' and post.post_type != 'reel' %}
+      <p class="muted small">TikTok بياخد فيديو بس (ريل).</p>
+    {% else %}
+      <form method="post" action="/posts/{{ post.id }}/crosspost/{{ p }}" data-slow="بيكتب كابشن {{ platforms[p] }}...">
+        <button class="ghost small">+ اعملي نسخة {{ platforms[p] }}</button></form>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
 {% if post.insights %}
 <div class="card small"><b>📊 الأداء:</b>
   Reach {{ post.insights.reach }} · Saves {{ post.insights.saved }} · Shares {{ post.insights.shares }} · Interactions {{ post.insights.total_interactions }}

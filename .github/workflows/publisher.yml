@@ -1,0 +1,196 @@
+# Runs the auto-publisher on GitHub's servers, so no computer has to stay on.
+#   - every hour: publish approved posts that are due (a quick check when nothing is due)
+#   - every night: sync the approved Drive folder, refresh research weekly, create posts for empty slots
+#   - by hand (Actions tab → "Instagram publisher" → Run workflow): approve, reject, status, plan, publish
+# The app's data (database + created media) is saved encrypted with the STATE_KEY secret on the
+# `publisher-state` branch. Setup steps: see "Run it on GitHub Actions" in README.md.
+name: Instagram publisher
+
+on:
+  schedule:
+    - cron: "7 * * * *"      # publish due posts (hourly keeps a private repo well inside the free minutes)
+    - cron: "17 2 * * *"     # plan (02:17 UTC = 04:17 Cairo)
+  workflow_dispatch:
+    inputs:
+      command:
+        description: What to do
+        type: choice
+        options: [status, approve, reject, plan, publish]
+        default: status
+      post_id:
+        description: Post number (for approve / reject)
+        required: false
+      time:
+        description: "New time for approve, e.g. 2026-12-01 19:30 (POST_TIMEZONE). Empty = keep"
+        required: false
+
+concurrency:
+  group: instagram-publisher   # one run at a time: they share the saved state
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # to save the encrypted state branch
+
+defaults:
+  run:
+    shell: bash   # -e -o pipefail: a broken decrypt/encrypt pipe stops the run
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      STATE_BRANCH: publisher-state
+      DATA_DIR: ./data
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      AI_PROVIDER: ${{ vars.AI_PROVIDER || 'claude' }}   # openai = ChatGPT, gemini = Gemini writes
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5-mini' }}
+      GEMINI_TEXT_MODEL: ${{ vars.GEMINI_TEXT_MODEL || 'gemini-flash-latest' }}
+      DRIVE_FOLDER_ID: ${{ vars.DRIVE_FOLDER_ID }}
+      DRY_RUN: ${{ vars.DRY_RUN }}   # empty = dry run until Instagram secrets are added
+      AUTO_APPROVE: ${{ vars.AUTO_APPROVE || 'true' }}
+      POST_TIMEZONE: ${{ vars.POST_TIMEZONE || 'Africa/Cairo' }}
+      POST_DAYS: ${{ vars.POST_DAYS || 'sat,mon,wed' }}
+      POST_TIMES: ${{ vars.POST_TIMES || '19:30' }}
+      PLAN_DAYS: ${{ vars.PLAN_DAYS || '7' }}
+      MAX_NEW_POSTS: ${{ vars.MAX_NEW_POSTS || '3' }}
+      POST_TYPES: ${{ vars.POST_TYPES || 'reel,carousel,image' }}
+      TREND_HASHTAGS: ${{ vars.TREND_HASHTAGS }}
+      COMPETITORS: ${{ vars.COMPETITORS }}
+      BRAND_NAME: ${{ vars.BRAND_NAME }}
+      BRAND_REGION: ${{ vars.BRAND_REGION }}
+      MAX_GENERATED_IMAGES: ${{ vars.MAX_GENERATED_IMAGES || '3' }}
+      MAX_GENERATED_VIDEOS: ${{ vars.MAX_GENERATED_VIDEOS || '1' }}
+    steps:
+      - name: Pick the command
+        id: cmd
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_COMMAND: ${{ inputs.command }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then c="$INPUT_COMMAND"
+          elif [ "$SCHEDULE" = "17 2 * * *" ]; then c=plan
+          else c=publish; fi
+          echo "command=$c" >> "$GITHUB_OUTPUT"
+
+      - name: Check the encryption key
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          if [ ${#STATE_KEY} -lt 20 ]; then
+            echo "::error::Add a STATE_KEY secret (a long random password, 20+ characters). The app's data is saved encrypted with it."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Restore saved state
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          mkdir -p data
+          code=0
+          git ls-remote --exit-code --heads origin "$STATE_BRANCH" >/dev/null || code=$?
+          if [ "$code" != 0 ] && [ "$code" != 2 ]; then
+            echo "::error::Could not check for saved state (git exit $code); stopping so nothing is overwritten"
+            exit 1
+          fi
+          if [ "$code" = 0 ]; then
+            git fetch -q --depth=1 origin "$STATE_BRANCH"
+            mkdir -p "$RUNNER_TEMP/state"
+            git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/state"
+            cat "$RUNNER_TEMP"/state/state.enc.part-* \
+              | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY \
+              | tar -xz -C .
+            echo "Restored $(du -sh data | cut -f1) of data"
+          else
+            echo "No saved state yet: starting fresh"
+          fi
+
+      - name: Anything due?
+        id: due
+        if: steps.cmd.outputs.command == 'publish'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sqlite3
+          from datetime import datetime, timezone
+          db = "data/app.db"
+          now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+          n = 0
+          if os.path.exists(db):
+              n = sqlite3.connect(db).execute(
+                  "SELECT COUNT(*) FROM posts WHERE status = 'approved' AND scheduled_at <= ?", (now,)).fetchone()[0]
+          print(f"due={'true' if n else 'false'}")
+          PY
+
+      - uses: actions/setup-python@v5
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
+
+      - name: Install ffmpeg (to render reels)
+        if: steps.cmd.outputs.command == 'plan'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Install cloudflared (temporary public link for Instagram to fetch media)
+        if: steps.due.outputs.due == 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2025.11.1/cloudflared-linux-amd64
+          chmod +x "$RUNNER_TEMP/cloudflared"
+          echo "CLOUDFLARED=$RUNNER_TEMP/cloudflared" >> "$GITHUB_ENV"
+
+      - name: Google service account key
+        env:
+          KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$KEY" ]; then
+            printf '%s' "$KEY" > "$RUNNER_TEMP/service-account.json"
+            echo "GOOGLE_SERVICE_ACCOUNT_FILE=$RUNNER_TEMP/service-account.json" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run
+        id: run
+        if: steps.cmd.outputs.command != 'publish' || steps.due.outputs.due == 'true'
+        env:
+          COMMAND: ${{ steps.cmd.outputs.command }}
+          POST_ID: ${{ inputs.post_id }}
+          TIME: ${{ inputs.time }}
+        run: |
+          case "$COMMAND" in
+            approve) python -m app.cloud approve "$POST_ID" --at "$TIME" ;;
+            reject)  python -m app.cloud reject "$POST_ID" ;;
+            *)       python -m app.cloud "$COMMAND" ;;
+          esac
+
+      - name: Save state
+        # also after a failure (unless nothing changed), so a post that went out is never sent twice
+        if: always() && steps.run.outcome != 'skipped' && steps.run.outputs.changed != 'false'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m app.cloud prune
+          out="$RUNNER_TEMP/save"
+          rm -rf "$out" && mkdir -p "$out"
+          tar -cz data \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY \
+            | split -b 90m - "$out/state.enc.part-"
+          cd "$out"
+          git init -q -b "$STATE_BRANCH"
+          git add .
+          git -c user.name="publisher-bot" -c user.email="actions@users.noreply.github.com" \
+            commit -q -m "Encrypted publisher state"
+          # one commit, replaced every time, so the branch never grows
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/$STATE_BRANCH"
+          echo "Saved $(du -sh . --exclude=.git | cut -f1) (encrypted)"

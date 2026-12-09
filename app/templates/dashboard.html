@@ -4,10 +4,17 @@
   <h1>البوستات</h1>
   <a class="btn" href="/posts/new">+ بوست جديد</a>
 </div>
+<div class="stats">
+  <a class="stat {{ 'alert' if summary.drafts }}" href="#posts"><b>{{ summary.drafts }}</b><span>⚠️ مستني موافقتك</span></a>
+  <a class="stat" href="#posts"><b>{{ summary.upcoming }}</b><span>🕒 متجدول</span></a>
+  <a class="stat {{ 'alert' if summary.waiting_comments or summary.waiting_dms }}" href="/inbox"><b>{{ summary.waiting_comments + summary.waiting_dms }}</b><span>💬 رسايل مستنية</span></a>
+  <a class="stat" href="/performance"><b>{{ summary.followers if summary.followers is not none else '—' }}</b><span>👥 متابع</span></a>
+  {% if summary.failed %}<a class="stat alert" href="#posts"><b>{{ summary.failed }}</b><span>❌ فشل النشر</span></a>{% endif %}
+</div>
 {% if not brand_ready %}<div class="card">👋 ابدأي من <a href="/settings">بيانات البراند</a>، وبعدين <a href="/media">ارفعي صورك</a>.</div>{% endif %}
 <p class="muted">النشر الأوتوماتيك: كل دقيقة بيتنشر أي بوست حالته <span class="badge approved">approved</span> وجه معاده.
 {% if settings.auto_approve %}<b>AUTO_APPROVE شغال</b>: البوستات الجديدة بتتوافق لوحدها.{% endif %}</p>
-<div class="grid">
+<div class="grid" id="posts">
 {% for p in posts %}
   <a class="card" href="/posts/{{ p.id }}" style="text-decoration:none;color:inherit;margin:0">
     {% set first = media.get(p.media_ids[0]) if p.media_ids else None %}

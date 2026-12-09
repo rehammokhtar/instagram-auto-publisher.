@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}الأداء{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1>📊 الأداء</h1>
+  <form method="post" action="/performance/sync" data-slow="بنسحب الأرقام...">
+    <button class="ghost">🔄 حدّثي الأرقام</button>
+  </form>
+</div>
+<div class="row small muted">
+  {% for n in (7, 30, 90) %}<a class="chip {{ 'on' if d.days == n }}" href="/performance?days={{ n }}">آخر {{ n }} يوم</a>{% endfor %}
+  {% if d.synced_at %}<span>آخر تحديث: <span data-utc="{{ d.synced_at }}">{{ d.synced_at }}</span></span>{% endif %}
+</div>
+
+{% if not d.synced_at %}
+<div class="card">لسه مفيش أرقام. دوسي <b>حدّثي الأرقام</b> (محتاج <code>IG_USER_ID</code> و<code>IG_ACCESS_TOKEN</code>). الأرقام بتتحدث لوحدها كل 6 ساعات.</div>
+{% else %}
+
+<div class="stats">
+  <div class="stat"><b>{{ d.followers_now if d.followers_now is not none else '—' }}</b><span>متابع</span>
+    {% if d.growth is not none %}<em class="{{ 'up' if d.growth >= 0 else 'down' }}">{{ '+' if d.growth >= 0 }}{{ d.growth }}</em>{% endif %}</div>
+  <div class="stat"><b>{{ d.totals.posts }}</b><span>بوست</span></div>
+  <div class="stat"><b>{{ "{:,}".format(d.totals.reach) }}</b><span>وصول</span></div>
+  <div class="stat"><b>{{ d.totals.engagement if d.totals.engagement is not none else '—' }}%</b><span>تفاعل من الوصول</span></div>
+  <div class="stat"><b>{{ d.totals.saves }}</b><span>🔖 حفظ</span></div>
+  <div class="stat"><b>{{ d.totals.shares }}</b><span>↗️ مشاركة</span></div>
+  <div class="stat"><b>{{ d.totals.likes }}</b><span>❤️ لايك</span></div>
+  <div class="stat"><b>{{ d.totals.comments }}</b><span>💬 كومنت</span></div>
+</div>
+
+{% if d.followers|length > 1 %}
+<div class="card">
+  <h2>المتابعين</h2>
+  {% set vals = d.followers|map(attribute='value')|list %}
+  {% set lo, hi = vals|min, vals|max %}
+  {% set span = (hi - lo) or 1 %}
+  <svg viewBox="0 0 300 80" class="spark" preserveAspectRatio="none" role="img" aria-label="followers">
+    <polyline fill="none" stroke="currentColor" stroke-width="2" points="{% for f in d.followers %}{{ (loop.index0 / (d.followers|length - 1) * 300)|round(1) }},{{ (75 - (f.value - lo) / span * 70)|round(1) }} {% endfor %}"/>
+  </svg>
+  <div class="row small muted" style="justify-content:space-between"><span>{{ d.followers[0].day }}: {{ d.followers[0].value }}</span><span>{{ d.followers[-1].day }}: {{ d.followers[-1].value }}</span></div>
+</div>
+{% endif %}
+
+<div class="grid2">
+  <div class="card">
+    <h2>🏆 أحسن بوستات</h2>
+    {% for r in d.best %}{% include "_perf_row.html" %}{% else %}<p class="muted">محتاجين بوستات فيها أرقام وصول.</p>{% endfor %}
+  </div>
+  <div class="card">
+    <h2>📉 أضعف بوستات</h2>
+    {% for r in d.worst %}{% include "_perf_row.html" %}{% else %}<p class="muted">لسه بدري.</p>{% endfor %}
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <h2>حسب نوع البوست <span class="muted small">(متوسط التفاعل %)</span></h2>
+    {% for t in types %}<div class="bar"><span>{{ t.name }} <i class="muted">({{ t.count }})</i></span><div><i style="width:{{ t.pct }}%"></i></div><b>{{ t.value }}%</b></div>{% else %}<p class="muted">—</p>{% endfor %}
+  </div>
+  <div class="card">
+    <h2>أحسن يوم للنشر</h2>
+    {% for w in weekdays %}<div class="bar"><span>{{ w.name }} <i class="muted">({{ w.count }})</i></span><div><i style="width:{{ w.pct }}%"></i></div><b>{{ w.value if w.value is not none else '—' }}{{ '%' if w.value is not none }}</b></div>{% endfor %}
+    {% if hours %}<h2>أحسن ساعة</h2>
+    {% for h in hours %}<div class="bar"><span>{{ h.name }} <i class="muted">({{ h.count }})</i></span><div><i style="width:{{ h.pct }}%"></i></div><b>{{ h.value }}%</b></div>{% endfor %}{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>كل البوستات (آخر {{ d.days }} يوم)</h2>
+  <div class="scroll"><table>
+    <tr><th>البوست</th><th>نوع</th><th>وصول</th><th>❤️</th><th>💬</th><th>🔖</th><th>↗️</th><th>تفاعل</th></tr>
+    {% for r in d.recent %}
+    <tr><td><a href="{{ r.permalink }}" target="_blank" rel="noopener">{{ r.title }}</a>{% if r.post_id %} <a class="small" href="/posts/{{ r.post_id }}">(من الأب)</a>{% endif %}<div class="muted small">{{ r.when.astimezone(tz).strftime('%d/%m %H:%M') if r.when }}</div></td>
+      <td>{{ r.kind_ar }}</td><td>{{ r.reach or '—' }}</td><td>{{ r.likes }}</td><td>{{ r.comments }}</td><td>{{ r.saves }}</td><td>{{ r.shares }}</td><td>{{ r.engagement if r.engagement is not none else '—' }}{{ '%' if r.engagement is not none }}</td></tr>
+    {% endfor %}
+  </table></div>
+</div>
+<p class="muted small">التفاعل = (لايك + كومنت + حفظ + مشاركة) ÷ الوصول. الترتيب بيدي وزن أكبر للحفظ والمشاركة لأن إنستجرام بيقدّرهم أكتر.</p>
+{% endif %}
+{% endblock %}

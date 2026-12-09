@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Callable, Literal, TypeVar
 
 import anthropic
 from pydantic import BaseModel, Field
@@ -144,6 +144,25 @@ class TrendReport(BaseModel):
     post_ideas: list[PostIdea]
 
 
+class ReplySuggestion(BaseModel):
+    reply: str = Field(description="Ready-to-send reply in the brand's language and tone; empty for spam")
+    category: Literal["question", "praise", "complaint", "enrollment", "spam", "other"]
+    needs_human: bool = Field(description="True for complaints, health/safety issues, refunds, prices or facts "
+                                          "not in the brand profile, or anything sensitive")
+    note: str = Field(default="", description="One short line for the owner, e.g. which fact is missing")
+
+
+class AdaptedCaption(BaseModel):
+    text: str = Field(description="The caption rewritten for the target platform, ready to post")
+    hashtags: list[str] = Field(description="Hashtags for that platform, without the # sign")
+
+
+class ChatReply(BaseModel):
+    answer: str = Field(description="The reply to the owner, in Egyptian Arabic, plain text with short lines")
+    post_ideas: list[PostIdea] = Field(default_factory=list,
+                                       description="Only when the owner asks for posts, ideas or a plan")
+
+
 # ---------------------------------------------------------------- client
 
 
@@ -151,6 +170,8 @@ class ContentAI:
     def __init__(self, client: anthropic.Anthropic | None = None, model: str = MODEL):
         self._client = client
         self.model = model
+        # Returns the owner's skills text for a task kind ("posts", "replies", "agent", "research").
+        self.skills: Callable[[str], str] | None = None
 
     @property
     def client(self) -> anthropic.Anthropic:
@@ -158,12 +179,24 @@ class ContentAI:
             self._client = anthropic.Anthropic()
         return self._client
 
-    def _parse(self, schema: type[T], content: list | str, system: str, effort: str = "medium") -> T:
+    def system_blocks(self, system: str, skill_target: str | None) -> list[dict]:
+        """System prompt, plus the owner's skills for this kind of task (cached: they rarely change)."""
+        blocks = [{"type": "text", "text": system}]
+        extra = self.skills(skill_target) if (self.skills and skill_target) else ""
+        if extra:
+            blocks.append({"type": "text", "cache_control": {"type": "ephemeral"}, "text": (
+                "# Skills to follow\nThe owner added these playbooks. Apply them whenever they fit this task. "
+                "If a skill conflicts with the brand profile, child privacy, honesty about AI media or the "
+                "output format required here, those win.\n\n" + extra)})
+        return blocks
+
+    def _parse(self, schema: type[T], content: list | str, system: str, effort: str = "medium",
+               skill_target: str | None = None) -> T:
         try:
             response = self.client.beta.messages.parse(
                 model=self.model,
                 max_tokens=16000,
-                system=system,
+                system=self.system_blocks(system, skill_target),
                 messages=[{"role": "user", "content": content}],
                 thinking={"type": "adaptive"},
                 output_config={"effort": effort},
@@ -317,6 +350,7 @@ class ContentAI:
                 "content doesn't support."
             ),
             effort="high",
+            skill_target="posts",
         )
         draft = self._validate_media(draft, post_type, library, max_new_images, max_new_videos)
         if draft.music_id not in {m["id"] for m in music_library or []} or post_type != "reel":
@@ -337,8 +371,10 @@ class ContentAI:
             system=(
                 "You are a tough Instagram editor. Score as the target audience would react while scrolling "
                 "quickly and tired. Be strict: 9-10 is rare and means genuinely viral-worthy. Generic advice, "
-                "weak hooks or no clear value must score low."
+                "weak hooks or no clear value must score low. If the owner's skills are included, also judge "
+                "the post against them."
             ),
+            skill_target="posts",
         )
 
     @staticmethod
@@ -404,6 +440,64 @@ class ContentAI:
                 "into a reusable formula. Ideas must fit the brand."
             ),
             effort="high",
+            skill_target="research",
+        )
+
+    # ------------------------------------------------------------ inbox & agent
+
+    def suggest_reply(self, message: str, context: str, brand: str, kind: str = "comment") -> ReplySuggestion:
+        return self._parse(
+            ReplySuggestion,
+            f"Brand profile:\n{brand}\n\nContext:\n{context or '-'}\n\n"
+            f"New {kind} to answer:\n{message}",
+            system=(
+                "You answer Instagram comments and DMs for a kids' nursery, as the nursery. Be warm, short "
+                "(1-3 sentences) and natural, in the brand's language and dialect. Only state facts that are in "
+                "the brand profile or context; never invent prices, dates, availability or policies. When a fact "
+                "is missing, invite them to DM or call using the brand's contact, and set needs_human. Never "
+                "share or ask for children's personal details in public comments."
+            ),
+            effort="low",
+            skill_target="replies",
+        )
+
+    def agent_chat(self, question: str, history: list[dict], context: str, brand: str) -> ChatReply:
+        transcript = "\n".join(f"{'Owner' if m['role'] == 'user' else 'Agent'}: {m['content']}" for m in history[-12:])
+        return self._parse(
+            ChatReply,
+            f"Brand profile:\n{brand}\n\nCurrent account data:\n{context}\n\n"
+            f"Conversation so far:\n{transcript or '-'}\n\nOwner: {question}",
+            system=(
+                "You are the social media agent of a kids' nursery in Egypt, talking with its owner, who is "
+                "not technical and reads on a phone. Answer in Egyptian Arabic, short and practical. Ground "
+                "every claim about performance in the account data given; say so when data is missing instead "
+                "of guessing. When asked for posts, ideas or a plan, also return them as post_ideas, each with "
+                "a ready-to-use brief. Respect child privacy: no recognisable children without parental consent."
+            ),
+            effort="medium",
+            skill_target="agent",
+        )
+
+    PLATFORM_STYLE = {
+        "linkedin": "LinkedIn: written for parents who are professionals and for the local community. Open with "
+                    "a strong first line (it is cut after about 200 characters), short paragraphs, one practical "
+                    "insight or story, a soft call to action. Professional but warm; few or no emojis; 3-5 hashtags. "
+                    "Same language and dialect as the brand unless the brand profile says otherwise.",
+        "tiktok": "TikTok: very short and punchy (1-2 lines before the hashtags), speaks to the video, curiosity "
+                  "or a question that makes people watch to the end and comment. 3-6 hashtags, mixing broad and "
+                  "niche. Same language and dialect as the brand.",
+    }
+
+    def adapt_caption(self, caption: str, hashtags: list[str], platform: str, brand: str) -> AdaptedCaption:
+        return self._parse(
+            AdaptedCaption,
+            f"Brand profile:\n{brand}\n\nInstagram caption:\n{caption}\n\nInstagram hashtags: "
+            f"{' '.join(hashtags)}\n\nRewrite it for {platform}.",
+            system=("You adapt Instagram posts for other platforms without changing the facts or the offer. "
+                    + self.PLATFORM_STYLE.get(platform, "") +
+                    " Never add facts, prices or claims that are not in the original."),
+            effort="low",
+            skill_target="posts",
         )
 
     def research_trends_web(self, brand: str, seed_hashtags: list[str]) -> str:
@@ -450,4 +544,5 @@ class ContentAI:
                 "that are current and fit the brand; each post idea must be producible with photos."
             ),
             effort="high",
+            skill_target="research",
         )
