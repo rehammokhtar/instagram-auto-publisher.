@@ -16,7 +16,7 @@ from app.config import Settings
 from app.db import Database
 from app.instagram import InstagramClient, InstagramError, mark_outliers
 from app.main import create_app
-from app.services import Services, normalize_time
+from app.services import ServiceError, Services, normalize_time
 
 
 class FakeAI(ContentAI):
@@ -812,3 +812,41 @@ def test_media_generator_music():
             {"text": "[Verse] ..."}, {"inlineData": {"mimeType": "audio/mpeg", "data": base64.b64encode(b"ID3").decode()}}]}}]})
     gen = MediaGenerator("K", "i", "v", http=httpx.Client(transport=httpx.MockTransport(handler)))
     assert gen.generate_music("happy") == (b"ID3", ".mp3")
+
+
+def test_consent_withdrawn_after_approval_blocks_publishing(env):
+    svc, graph = env
+    svc.ai.children = True
+    mid = svc.add_media("kid.png", make_image(), consent=True)
+    pid = svc.create_post("x", "image")
+    svc.approve(pid, None)
+    svc.db.update("media", mid, consent=0)  # a parent withdrew consent
+    with pytest.raises(ServiceError):
+        svc.publish(pid)
+    post = svc.db.get("posts", pid)
+    assert post["status"] == "failed" and "موافقة" in post["error"]
+    assert not any("media_publish" in str(c) for c in graph.calls)
+
+
+def test_unexpected_error_marks_post_failed_not_stuck(env, monkeypatch):
+    svc, _ = env
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("x", "image")
+    svc.approve(pid, None)
+
+    def broken(*a, **k):
+        raise ValueError("Instagram sent a web page instead of data")
+    monkeypatch.setattr(svc.ig, "publish_image", broken)
+    with pytest.raises(ServiceError):
+        svc.publish(pid)
+    assert svc.db.get("posts", pid)["status"] == "failed"
+
+
+def test_ai_disclosure_survives_a_long_caption(env):
+    from app.services import AI_DISCLOSURE
+    svc, _ = env
+    mid = svc.add_media("a.png", make_image())
+    svc.db.update("media", mid, source="generated")
+    post = {"caption": "x" * 2200, "hashtags": ["tag"], "media_ids": [mid], "reel_scenes": []}
+    caption = svc.full_caption(post)
+    assert AI_DISCLOSURE in caption and len(caption) <= 2200
