@@ -668,6 +668,7 @@ class Services:
         post = self.db.get("posts", cp["post_id"])
         opts, ai_media = cp["options"] or {}, self.uses_generated_media(post)
         try:
+            self.check_consent(post)
             video = self.settings.media_dir / post["video_filename"] if post.get("video_filename") else None
             if cp["platform"] == "linkedin":
                 text = cp["caption"] + (f"\n\n{AI_DISCLOSURE}" if ai_media else "")
@@ -815,6 +816,15 @@ class Services:
         when = normalize_time(scheduled_at, tz_offset) if scheduled_at else now_iso()
         self.db.update("posts", post_id, status="approved", scheduled_at=when, error=None)
 
+    def check_consent(self, post: dict) -> None:
+        """Checked again right before publishing: consent can be withdrawn after a post was written."""
+        ids = self.post_media_ids(post)
+        marks = ",".join("?" * len(ids))
+        if ids and self.db.query(f"SELECT id FROM media WHERE children_visible = 1 AND NOT COALESCE(consent, 0) "
+                                 f"AND id IN ({marks})", tuple(ids)):
+            raise ServiceError("فيه صورة أو فيديو فيه وش طفل من غير موافقة ولي الأمر، فالبوست مش هيتنشر. "
+                               "شيليها من البوست أو علّمي على الموافقة.")
+
     def uses_generated_media(self, post: dict) -> bool:
         ids = self.post_media_ids(post)
         if not ids:
@@ -825,9 +835,8 @@ class Services:
 
     def full_caption(self, post: dict) -> str:
         tags = " ".join(f"#{h}" for h in post["hashtags"][:30])  # Instagram max: 30 hashtags
-        caption = post["caption"]
-        if self.uses_generated_media(post):  # be honest with parents about AI visuals
-            caption += f"\n\n{AI_DISCLOSURE}"
+        label = f"\n\n{AI_DISCLOSURE}" if self.uses_generated_media(post) else ""  # be honest about AI visuals
+        caption = post["caption"][:2200 - len(label)] + label  # cut the caption, never the label
         return f"{caption}\n\n{tags}".strip()[:2200]  # Instagram max caption length
 
     def feed_version(self, media: dict) -> str:
@@ -849,6 +858,7 @@ class Services:
             raise ServiceError("Post is not approved or is already being published")
         post = self.db.get("posts", post_id)
         try:
+            self.check_consent(post)
             if post["post_type"] != "reel":
                 self.ensure_local(post["media_ids"])
             caption = self.full_caption(post)
@@ -871,8 +881,8 @@ class Services:
                     raise ServiceError("Reel video has not been rendered")
                 ig_id = self.ig.publish_reel(self.settings.public_url(post["video_filename"]), caption,
                                              cover_url=stills[0] if stills else None)
-        except (InstagramError, ServiceError) as e:
-            self.db.update("posts", post_id, status="failed", error=str(e))
+        except Exception as e:  # any error, or the post would stay "publishing" forever
+            self.db.update("posts", post_id, status="failed", error=str(e) or type(e).__name__)
             raise ServiceError(str(e)) from e
         self.db.update("posts", post_id, status="published", ig_media_id=ig_id)
         self.publish_crossposts(post_id)

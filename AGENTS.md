@@ -124,6 +124,9 @@ Done:
 - App name editable on the Brand page (setting app_name).
 - Skills library (More → Skills): owner-added SKILL.md playbooks applied per task kind; phone "More" tab
   reaches Images, Skills, Trends, Competitors and Brand.
+- Publishing re-checks child consent right before a post (or cross-post) goes out, so withdrawing consent
+  after approval still stops it; any publish error marks the post failed instead of leaving it "publishing";
+  the AI disclosure is never cut off by the caption length limit.
 - Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan
   in the web app's scheduler. Run either the server or the GitHub publisher, never both (double posts).
 
