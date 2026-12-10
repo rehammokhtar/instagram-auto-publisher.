@@ -540,8 +540,9 @@ class FakeGenerator:
                        check=True)
         return out.read_bytes(), ".mp3"
 
-    def generate_speech(self, text, style=""):
+    def generate_speech(self, text, style="", voice=None):
         self.calls.append(("speech", text))
+        self.last_voice, self.last_style = voice, style
         if self.speech_fail:
             raise GenerationError("tts down")
         from app.generate import pcm_to_wav
@@ -707,6 +708,35 @@ def test_voiceover_stretches_scenes_and_is_cached(env, tmp_path):
     assert len([c for c in svc.generator.calls if c[0] == "speech"]) == speech_calls
 
 
+def test_brand_page_voice_wins_and_asks_for_a_woman(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path)
+    svc.generator.voice = "Charon"  # e.g. a male GEMINI_TTS_VOICE on the server
+    assert svc.tts_voice() == "Charon"
+    svc.db.set_setting("tts_voice", "Sulafat")
+    svc.voice_clip("أهلاً")
+    assert svc.generator.last_voice == "Sulafat" and "woman's voice" in svc.generator.last_style
+    svc.db.set_setting("tts_voice", "not-a-voice")
+    assert svc.tts_voice() == "Charon"
+
+
+def test_brand_spelling_is_fixed_everywhere(env, tmp_path):
+    svc, _ = env
+    svc.generator = FakeGenerator(tmp_path)
+    svc.db.set_setting("brand_name", "YOLA")
+    svc.db.set_setting("brand_spellings", "يولا، Yola")
+    assert svc.fix_brand_spelling("كامب يولا الشتوي مع Yola!") == "كامب YOLA الشتوي مع YOLA!"
+    assert svc.fix_brand_spelling("يولاند") == "يولاند"  # only whole words
+    assert "never transliterate" in svc.brand_profile()
+    svc.add_media("a.png", make_image())
+    pid = svc.create_post("reel", "reel", allow_create=False)
+    post = svc.db.get("posts", pid)
+    post["reel_scenes"][0].update(text="يولا", voiceover="أهلاً في يولا")
+    svc.db.update("posts", pid, reel_scenes=post["reel_scenes"])
+    svc.render_reel(pid)
+    assert ("speech", "أهلاً في YOLA") in svc.generator.calls
+
+
 def test_voiceover_failure_still_renders(env, tmp_path):
     svc, _ = env
     svc.generator = FakeGenerator(tmp_path, speech_fail=True)
@@ -756,7 +786,7 @@ def test_media_generator_speech_pcm_to_wav():
     def handler(req):
         body = json.loads(req.content)
         assert body["generationConfig"]["responseModalities"] == ["AUDIO"]
-        assert body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
+        assert body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Sulafat"
         assert req.url.path.endswith("tts-model:generateContent")
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"inlineData": {
             "mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(b"\x01\x00" * 2400).decode()}}]}}]})

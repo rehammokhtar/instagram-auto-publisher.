@@ -129,6 +129,10 @@ Done:
   the AI disclosure is never cut off by the caption length limit.
 - Server deployment kit for a Google Cloud free e2-micro (`deploy/`); `AUTO_PLAN` runs the nightly plan
   in the web app's scheduler. Run either the server or the GitHub publisher, never both (double posts).
+- Reel voice picked on the Brand page (female voices first; default Sulafat, warm female), with director-style
+  TTS notes (Cairo accent, warm, a woman's voice for female voices). Brand page "wrong spellings" (or
+  BRAND_SPELLINGS in Actions) are swapped for the exact brand name (e.g. يولا → YOLA) in captions, hooks,
+  on-screen text and voiceover, at writing time and again at every reel render.
 
 Not yet verified live, tested only with mocks: a real publish through the Cloudflare quick tunnel; the
 comments/DMs Graph calls; and deploy/setup.sh on a real VM.

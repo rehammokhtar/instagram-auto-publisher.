@@ -26,7 +26,7 @@ from .config import load_settings
 from .db import Database
 from .generate import MediaGenerator
 from .instagram import InstagramClient, InstagramError
-from .services import NURSERY_PRESET, ServiceError, Services
+from .services import NURSERY_PRESET, VOICES, ServiceError, Services
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE = Path(__file__).parent
-BRAND_FIELDS = ["app_name", "brand_name", "niche", "audience", "tone", "language", "region", "pillars", "goal", "contact"]
+BRAND_FIELDS = ["app_name", "brand_name", "brand_spellings", "niche", "audience", "tone", "language", "region", "pillars", "goal", "contact"]
 USER_ERRORS = (AIError, ServiceError, InstagramError, channels_mod.ChannelError)
 
 
@@ -488,6 +488,7 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         saved = svc.db.get_setting("brand_saved") == "1"
         brand = {k: svc.db.get_setting(k) or ("" if saved else NURSERY_PRESET.get(k, "")) for k in BRAND_FIELDS}
         return render(request, "settings.html", brand=brand, saved=saved, providers=svc.PROVIDERS,
+                      voices=VOICES, voice=svc.tts_voice(),
                       available=list(svc.ais), current=svc.ai_provider,
                       models={"claude": svc.settings.claude_model, "openai": svc.settings.openai_model,
                               "gemini": svc.settings.gemini_text_model}, keys=svc.PROVIDER_KEYS)
@@ -497,6 +498,8 @@ def create_app(services: Services | None = None, start_scheduler: bool = True) -
         form = await request.form()
         for k in BRAND_FIELDS:
             svc.db.set_setting(k, str(form.get(k, "")).strip())
+        if str(form.get("tts_voice", "")) in VOICES:
+            svc.db.set_setting("tts_voice", str(form.get("tts_voice")))
         svc.db.set_setting("brand_saved", "1")
         return back("/settings", msg="اتحفظ ✓")
 

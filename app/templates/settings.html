@@ -5,10 +5,14 @@
   <p class="muted">الـ AI بيستخدم البيانات دي في كل كابشن وتحليل.
   {% if not saved %}<br><b>👶 دي بيانات مبدئية لحضانة أطفال. عدليها على حضانتك واضغطي حفظ.</b>{% endif %}</p>
   <label>اسم الأبلكيشن (بيظهر فوق وفي التاب)</label><input type="text" name="app_name" value="{{ brand.app_name }}" placeholder="Auto-Publisher">
-  <label>اسم البراند</label><input type="text" name="brand_name" value="{{ brand.brand_name }}">
+  <label>اسم البراند (بالظبط زي ما يتكتب، مثلاً YOLA)</label><input type="text" name="brand_name" value="{{ brand.brand_name }}">
+  <label>كتابات غلط للاسم تتغير تلقائي (افصلي بفاصلة)</label><input type="text" name="brand_spellings" value="{{ brand.brand_spellings }}" placeholder="يولا, يوﻻ">
+  <p class="muted small">أي كلمة هنا هتتبدل باسم البراند في الكابشن، كلام الشاشة، والصوت.</p>
   <label>المجال / بنبيع إيه</label><textarea name="niche">{{ brand.niche }}</textarea>
   <label>الجمهور المستهدف</label><textarea name="audience">{{ brand.audience }}</textarea>
   <label>نبرة الصوت (tone)</label><input type="text" name="tone" value="{{ brand.tone }}" placeholder="ودود، خفيف، عملي...">
+  <label>🎙️ صوت الـ voiceover في الريلز</label>
+  <select name="tts_voice">{% for key, label in voices.items() %}<option value="{{ key }}" {{ 'selected' if key == voice }}>{{ label }}</option>{% endfor %}</select>
   <label>لغة الكابشن</label><input type="text" name="language" value="{{ brand.language }}">
   <label>المنطقة (مهمة للمحتوى المحلي)</label><input type="text" name="region" value="{{ brand.region }}" placeholder="مدينة نصر، القاهرة">
   <label>محاور المحتوى (content pillars)</label><textarea name="pillars" style="min-height:150px">{{ brand.pillars }}</textarea>
