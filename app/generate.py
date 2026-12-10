@@ -29,7 +29,7 @@ class GenerationError(RuntimeError):
 class MediaGenerator:
     def __init__(self, api_key: str, image_model: str, video_model: str, http: httpx.Client | None = None,
                  poll_interval: float = 10.0, poll_timeout: float = 600.0,
-                 tts_model: str = "gemini-3.1-flash-tts-preview", voice: str = "Kore",
+                 tts_model: str = "gemini-3.1-flash-tts-preview", voice: str = "Sulafat",
                  music_model: str = "lyria-3-clip-preview"):
         self.api_key = api_key
         self.image_model = image_model
@@ -77,14 +77,15 @@ class MediaGenerator:
 
     # ------------------------------------------------------------ voice
 
-    def generate_speech(self, text: str, style: str = "") -> bytes:
-        """WAV bytes of `text` spoken. `style` is a natural-language direction (tone, accent, pace)."""
+    def generate_speech(self, text: str, style: str = "", voice: str | None = None) -> bytes:
+        """WAV bytes of `text` spoken. `style` is a natural-language direction (tone, accent, pace).
+        `voice` overrides the default voice name (the Brand page can pick one)."""
         prompt = f"{style.strip()}: {text}" if style.strip() else text
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
-                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}},
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice or self.voice}}},
             },
         }
         data = self._call("POST", f"{BASE}/models/{self.tts_model}:generateContent", json=body).json()

@@ -219,3 +219,14 @@ def test_server_scheduler_jobs(env):
         jobs = {j.id: j for j in app.state.scheduler.get_jobs()}
         assert "publish_due" in jobs and "auto_plan" in jobs
         assert "hour='2'" in str(jobs["auto_plan"].trigger)
+
+
+def test_brand_page_saves_voice_and_brand_spellings(env):
+    svc, _ = env
+    client = login_client(svc)
+    assert "سولافات" in client.get("/settings").text
+    client.post("/settings", data={"brand_name": "YOLA", "brand_spellings": "يولا", "tts_voice": "Achernar"})
+    assert svc.db.get_setting("tts_voice") == "Achernar"
+    assert svc.db.get_setting("brand_spellings") == "يولا"
+    client.post("/settings", data={"brand_name": "YOLA", "tts_voice": "evil"})
+    assert svc.db.get_setting("tts_voice") == "Achernar"

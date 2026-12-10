@@ -46,6 +46,7 @@ jobs:
       IG_USER_ID: ${{ secrets.IG_USER_ID }}
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_TTS_VOICE: ${{ vars.GEMINI_TTS_VOICE }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       AI_PROVIDER: ${{ vars.AI_PROVIDER || 'claude' }}   # openai = ChatGPT, gemini = Gemini writes
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5-mini' }}
@@ -62,6 +63,7 @@ jobs:
       TREND_HASHTAGS: ${{ vars.TREND_HASHTAGS }}
       COMPETITORS: ${{ vars.COMPETITORS }}
       BRAND_NAME: ${{ vars.BRAND_NAME }}
+      BRAND_SPELLINGS: ${{ vars.BRAND_SPELLINGS }}
       BRAND_REGION: ${{ vars.BRAND_REGION }}
       MAX_GENERATED_IMAGES: ${{ vars.MAX_GENERATED_IMAGES || '3' }}
       MAX_GENERATED_VIDEOS: ${{ vars.MAX_GENERATED_VIDEOS || '1' }}

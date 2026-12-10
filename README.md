@@ -95,7 +95,7 @@ decides per post and per reel scene: use a real photo/clip from the library, or 
 
 - **Voiceover:** for reels, Claude writes a spoken line for every scene (in the brand's language and
   dialect; the first line is the spoken hook). It is voiced with Gemini TTS (same `GEMINI_API_KEY`, voice
-  set by `GEMINI_TTS_VOICE`). Each scene stretches to fit its line (up to 12 s). Voice clips are cached, so
+  chosen on the Brand page, else `GEMINI_TTS_VOICE`; default Sulafat, a warm female voice). Each scene stretches to fit its line (up to 12 s). Voice clips are cached, so
   editing one line only re-voices that line. You can edit lines or turn voiceover off per post.
 - **Music:** no library needed. By default Claude picks a fitting track from the music library, and when
   none fits (or the library is empty) it writes a music brief and a new 30 s instrumental is created with
@@ -182,6 +182,8 @@ minutes later.
    | `TREND_HASHTAGS` | | seed hashtags for weekly trends research |
    | `COMPETITORS` | | competitor usernames for weekly analysis |
    | `BRAND_NAME`, `BRAND_REGION` | | brand details; the rest starts from the nursery preset |
+   | `BRAND_SPELLINGS` | | wrong spellings of the brand name to replace, comma-separated (e.g. `يولا`) |
+   | `GEMINI_TTS_VOICE` | `Sulafat` | reel voiceover voice (warm female) |
    | `AUTO_APPROVE` | `true` | `false` = every post waits for `approve` |
    | `DRY_RUN` | dry run until Instagram secrets exist | `true` = never really publish |
 

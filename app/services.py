@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +45,22 @@ QUALITY_THRESHOLD = 7.5   # average score (1-10) a post needs to pass the qualit
 MAX_REWRITES = 1          # extra generations when a post fails the gate
 
 # Starting point for a kids' nursery; shown pre-filled on the brand page until the user saves their own.
+# Gemini TTS voices offered on the Brand page (label in Egyptian Arabic). Female voices first: a nursery's
+# audience responds to a warm, motherly voice.
+VOICES = {
+    "Sulafat": "سولافات: صوت ست دافي (مُقترح)",
+    "Achernar": "أكيرنار: صوت ست ناعم وهادي",
+    "Vindemiatrix": "فينديمياتريكس: صوت ست رقيق",
+    "Aoede": "إيودي: صوت ست خفيف ومنطلق",
+    "Leda": "ليدا: صوت ست شبابي",
+    "Kore": "كوري: صوت ست واثق",
+    "Puck": "باك: صوت راجل مرح",
+    "Charon": "كارون: صوت راجل هادي",
+}
+
+MALE_VOICES = {"Puck", "Charon", "Fenrir", "Orus", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Algenib",
+               "Rasalgethi", "Alnilam", "Schedar", "Achird", "Zubenelgenubi", "Sadachbia", "Sadaltager"}
+
 NURSERY_PRESET = {
     "niche": "حضانة أطفال (من سنة لـ 4 سنين): تعليم باللعب، أنشطة حسية، مونتيسوري، تغذية صحية، أمان ونظافة.",
     "audience": "أمهات وآباء شغالين عندهم أطفال من 1 لـ 4 سنين في نفس المنطقة، بيدوروا على مكان آمن "
@@ -113,7 +130,26 @@ class Services:
             "Business goal": self.db.get_setting("goal"),
             "Contact for CTA": self.db.get_setting("contact"),
         }
+        if fields["Brand name"]:
+            fields["Brand name"] += (" (write it exactly like this, same letters and case, everywhere: in Arabic "
+                                     "captions, hooks, on-screen text and voiceover lines; never transliterate it)")
         return "\n".join(f"{k}: {v}" for k, v in fields.items() if v)
+
+    def fix_brand_spelling(self, text: str) -> str:
+        """Swap wrong spellings of the brand name (Brand page, comma-separated) for the brand name itself."""
+        name = (self.db.get_setting("brand_name") or "").strip()
+        if not text or not name:
+            return text
+        wrong = [w.strip() for w in re.split(r"[,،\n]", self.db.get_setting("brand_spellings") or "") if w.strip()]
+        for w in sorted(wrong, key=len, reverse=True):  # longest first so "حضانة يولا" beats "يولا"
+            if w != name:
+                text = re.sub(rf"(?<![\w]){re.escape(w)}(?![\w])", name, text)
+        return text
+
+    def tts_voice(self) -> str:
+        """The Brand page's voice, else GEMINI_TTS_VOICE."""
+        chosen = self.db.get_setting("tts_voice") or ""
+        return chosen if chosen in VOICES else (self.generator.voice if self.generator else "Sulafat")
 
     # ------------------------------------------------------------ media
 
@@ -342,6 +378,10 @@ class Services:
                 break
             feedback = review.fixes
         draft, review = best
+        fix = self.fix_brand_spelling
+        draft.caption, draft.hook_options = fix(draft.caption), [fix(h) for h in draft.hook_options]
+        for sc in draft.reel_scenes:
+            sc.text, sc.voiceover = fix(sc.text), fix(sc.voiceover)
         # Create visuals only for the draft we keep, so rejected drafts cost nothing extra.
         generation_errors = self._create_visuals(draft, post_type) if draft.new_visuals else []
         if post_type == "reel" and draft.music_prompt and self.generator:
@@ -768,13 +808,17 @@ class Services:
     def voice_clip(self, text: str) -> Path:
         """Spoken version of `text` (cached by text + voice, so re-renders don't pay twice)."""
         g = self.generator
-        tone = self.db.get_setting("tone")
         language = self.db.get_setting("language") or "Egyptian Arabic"
-        style = f"Say this in natural, warm {language}, {tone}, like talking to a parent".rstrip(", ")
-        key = hashlib.sha1(f"{g.tts_model}|{g.voice}|{style}|{text}".encode()).hexdigest()[:16]
+        voice = self.tts_voice()
+        # Director's notes for the TTS model: accent, warmth and pace matter more than the words.
+        who = "a kind female nursery teacher, in a woman's voice," if voice not in MALE_VOICES else "a kind nursery teacher"
+        style = (f"Read this aloud as {who} talking to a parent. Native {language} accent "
+                 "(Cairo), warm and smiling, relaxed natural pace, short pauses between sentences, never "
+                 "robotic or announcer-like. Latin words such as brand names are said in English")
+        key = hashlib.sha1(f"{g.tts_model}|{voice}|{style}|{text}".encode()).hexdigest()[:16]
         path = self.settings.media_dir / f"vo_{key}.wav"
         if not path.exists():
-            path.write_bytes(g.generate_speech(text, style))
+            path.write_bytes(g.generate_speech(text, style, voice=voice))
         return path
 
     def render_reel(self, post_id: int) -> str:
@@ -786,9 +830,9 @@ class Services:
             media = self.db.get("media", s["media_id"])
             if not media:
                 continue
-            scene = Scene(self.settings.media_dir / media["filename"], s["text"], float(s["seconds"]),
-                          float(s.get("start") or 0))
-            line = (s.get("voiceover") or "").strip()
+            scene = Scene(self.settings.media_dir / media["filename"], self.fix_brand_spelling(s["text"]),
+                          float(s["seconds"]), float(s.get("start") or 0))
+            line = self.fix_brand_spelling((s.get("voiceover") or "").strip())
             if voice_on and line:
                 try:
                     scene.voice = self.voice_clip(line)

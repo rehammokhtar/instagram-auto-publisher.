@@ -121,7 +121,8 @@ def seed_brand(svc: Services) -> None:
     if not svc.db.get_setting("niche"):
         for key, value in NURSERY_PRESET.items():
             svc.db.set_setting(key, value)
-    for key, var in (("brand_name", "BRAND_NAME"), ("region", "BRAND_REGION")):
+    for key, var in (("brand_name", "BRAND_NAME"), ("region", "BRAND_REGION"),
+                     ("brand_spellings", "BRAND_SPELLINGS")):
         if env(var):
             svc.db.set_setting(key, env(var))
 
