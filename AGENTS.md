@@ -43,7 +43,7 @@ app/auth.py        password login: APP_PASSWORD, signed cookie; /files and /heal
 app/analytics.py   dashboard numbers from synced tables (ig_media, account_stats); no API calls
 app/channels.py    LinkedIn + TikTok clients and OAuth; Services.add_crosspost / publish_crosspost.
                    Cross-posts publish right after Instagram (Services.publish) and never block it.
-app/skills.py      skills library; ContentAI.system_blocks() adds enabled skills per task kind
+app/skills.py      skills library (+ built-ins in app/builtin_skills/); ContentAI.system_blocks() adds enabled skills per task kind
                    (posts, replies, agent, research) as a cached system block
 app/cloud.py       headless runner for GitHub Actions: plan, publish, approve, reject, status, prune
 app/services.py    business logic shared by both: media, posts, quality gate, publishing, research
@@ -122,6 +122,9 @@ Done:
   TikTok rules: privacy chosen by the owner from creator_info options (no default), reels only, private-only
   until the app is audited. Analytics and inbox for LinkedIn/TikTok are not built yet.
 - App name editable on the Brand page (setting app_name).
+- Built-in skills: `app/builtin_skills/*.md`, listed in `skills.BUILTIN`, added once by
+  `Services.install_builtin_skills()` from `build_services()` (setting `builtin_skill:<key>` keeps a deleted
+  one deleted). First one: Instagram carousel playbook (posts), adapted from instagram-carousel-skill (MIT).
 - Skills library (More → Skills): owner-added SKILL.md playbooks applied per task kind; phone "More" tab
   reaches Images, Skills, Trends, Competitors and Brand.
 - Publishing re-checks child consent right before a post (or cross-post) goes out, so withdrawing consent

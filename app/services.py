@@ -99,6 +99,20 @@ class Services:
         return self.db.insert("skills", name=parsed.name, description=parsed.description, content=parsed.content,
                               targets=targets, enabled=1, source=source[:300], created_at=now_iso())
 
+    def install_builtin_skills(self) -> list[str]:
+        """Add the app's bundled skills to the library once each. Deleting one keeps it deleted."""
+        from .skills import BUILTIN, builtin
+        added = []
+        for key, (_, targets) in BUILTIN.items():
+            flag = f"builtin_skill:{key}"
+            if self.db.get_setting(flag):
+                continue
+            parsed = builtin(key)
+            self.add_skill(parsed, targets, source=f"built-in:{key}")
+            self.db.set_setting(flag, "1")
+            added.append(parsed.name)
+        return added
+
     # ------------------------------------------------------------ brand
 
     def brand_profile(self) -> str:

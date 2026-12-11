@@ -10,6 +10,7 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -22,6 +23,13 @@ TARGETS = {
 MAX_SKILL_CHARS = 60_000      # one skill
 MAX_TARGET_CHARS = 80_000     # everything sent with one AI call (cost control)
 MAX_DOWNLOAD = 2_000_000
+
+# Skills that ship with the app: key -> (file in app/builtin_skills, task kinds). Each one is added to the
+# library once; if the owner deletes it, it stays deleted.
+BUILTIN_DIR = Path(__file__).parent / "builtin_skills"
+BUILTIN = {
+    "instagram-carousel": ("instagram-carousel.md", ["posts"]),
+}
 
 
 class SkillError(ValueError):
@@ -56,6 +64,11 @@ def parse_markdown(text: str, fallback_name: str = "skill") -> ParsedSkill:
     if len(body) > MAX_SKILL_CHARS:
         raise SkillError(f"الـ skill طويلة أوي ({len(body):,} حرف). الحد {MAX_SKILL_CHARS:,}.")
     return ParsedSkill(name=name[:80], description=description[:500], content=body)
+
+
+def builtin(key: str) -> ParsedSkill:
+    filename, _ = BUILTIN[key]
+    return parse_markdown((BUILTIN_DIR / filename).read_text(encoding="utf-8"), fallback_name=key)
 
 
 def parse_zip(data: bytes) -> ParsedSkill:

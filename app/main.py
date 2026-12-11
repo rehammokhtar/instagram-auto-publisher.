@@ -54,7 +54,9 @@ def build_services() -> Services:
     if settings.gemini_api_key:
         from .ai_gemini import GeminiContentAI
         others["gemini"] = GeminiContentAI(settings.gemini_api_key, model=settings.gemini_text_model)
-    return Services(settings, db, ContentAI(model=settings.claude_model), ig, generator, other_ais=others)
+    svc = Services(settings, db, ContentAI(model=settings.claude_model), ig, generator, other_ais=others)
+    svc.install_builtin_skills()
+    return svc
 
 
 def create_app(services: Services | None = None, start_scheduler: bool = True) -> FastAPI:

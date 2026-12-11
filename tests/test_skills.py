@@ -134,3 +134,17 @@ def test_skills_page_add_edit_toggle_delete(env):
     assert "captions" in page and "شغليها" in page
     client.post(f"/skills/{sid}/delete")
     assert svc.db.get("skills", sid) is None
+
+
+def test_builtin_carousel_skill_is_added_once_and_stays_deleted(env):
+    svc, _ = env
+    assert svc.install_builtin_skills() == [skills.builtin("instagram-carousel").name]
+    rows = svc.db.query("SELECT * FROM skills")
+    assert len(rows) == 1 and rows[0]["targets"] == ["posts"] and rows[0]["source"] == "built-in:instagram-carousel"
+    text = svc.skills_for("posts")
+    assert "Instagram carousel playbook" in text and "Honesty check" in text
+    assert "WoopSocial" not in text and len(text) < skills.MAX_TARGET_CHARS
+    assert svc.skills_for("replies") == ""
+    assert svc.install_builtin_skills() == []  # never twice
+    svc.db.delete("skills", rows[0]["id"])
+    assert svc.install_builtin_skills() == [] and svc.db.query("SELECT * FROM skills") == []  # owner's delete wins
